@@ -7,7 +7,7 @@
 [![HuggingFace LTX-2.5](https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-LTX--2.5-ffcc00)](https://huggingface.co/Lightricks/LTX-2.5)
 [![HuggingFace MiniMax-H3](https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-MiniMax--H3-blue)](https://huggingface.co/Comfy-Org/MiniMax-H3)
 
-Hệ thống AI Video Studio chuyên nghiệp tích hợp 2 mô hình tạo video tiên tiến nhất hiện nay: **Lightricks LTX-2.5 (22B)** và **MiniMax H3 (Omni-Modal Video + Native Stereo Audio)**. Hệ thống hoạt động trên nền tảng **ComfyUI Backend** kết hợp giao diện **Gradio WebUI (tương thích Gradio 6.0+)**, hỗ trợ tạo video điện ảnh độ phân giải cao, kiểm soát nhất quán nhân vật qua **Multi-Subject Reference (MSR)** và hậu xử lý làm mượt khung hình qua **RIFE Interpolation**.
+Hệ thống AI Video Studio chuyên nghiệp tích hợp 2 mô hình tạo video: **Lightricks LTX-2.5 (22B)** và **MiniMax H3 (Omni-Modal Video + Native Stereo Audio)**. Hoạt động trên nền tảng **ComfyUI Backend** kết hợp giao diện **Gradio WebUI (tương thích Gradio 6.0+)**, hỗ trợ kiểm soát nhất quán nhân vật qua **Multi-Subject Reference (MSR)**
 
 ---
 
@@ -31,41 +31,6 @@ Hệ thống AI Video Studio chuyên nghiệp tích hợp 2 mô hình tạo vide
 - **Kiểm soát nhân vật qua IC-LoRA Ingredients & PromptRelay:** Khóa diện mạo tối đa 4 nhân vật + 1 bối cảnh.
 - **Prompt Enhancer thông minh:** Tích hợp mô hình VLM Gemma (`gemma4_e2b_it_bf16`) tự động mở rộng câu nhắc thành mô tả điện ảnh.
 - **Studio đa năng:** Hỗ trợ T2V, I2V, First-Last-Frame và Storyboard nhiều phân cảnh nối tự động bằng FFmpeg.
-
----
-
-## 📁 Cấu trúc thư mục (Repository Structure)
-
-```text
-├── ltx/                                     # Module LTX-2.5 Studio
-│   ├── ltx2_5.py                            # Studio đa năng (T2V / I2V / FLF2V / Storyboard)
-│   ├── ltx2_5_msr.py                        # Multi-Subject Reference Studio (Gradio UI)
-│   └── LTX_2_5_MSR_Colab.ipynb              # Notebook Colab chạy LTX-2.5 MSR
-│
-├── minimax/                                 # Module MiniMax H3 Studio
-│   ├── download.py                          # Cell 1: Tải model (VAE int8, LoRA 8-step, Text Encoders)
-│   ├── minimax.py                           # Cell 2: Server ComfyUI & Gradio Live UI (MSR & I2V)
-│   ├── rife_postprocess.py                  # Cell 3: RIFE AI Frame Interpolation (24fps -> 48/96fps)
-│   ├── MiniMax_H3_MSR_Colab.ipynb           # Notebook Colab cho MSR (Multi-Subject Reference)
-│   └── MiniMax_H3_MSR_I2V_Colab.ipynb       # Notebook Colab cho I2V (Image-to-Video)
-│
-├── workflow/                                # Các mẫu ComfyUI JSON Workflows
-│   ├── ltx/                                 # 3 workflow mẫu cho LTX-2.5
-│   └── minimax/                             # Workflow chính thức cho MiniMax H3 (ref2va)
-│
-├── scripts/                                 # Bộ kịch bản mẫu & tài nguyên ảnh tham chiếu
-│   ├── 01/                                  # Bướm vua di cư (Monarch butterfly migration)
-│   ├── 02/                                  # Phim tài liệu Ếch Thủy Tinh (Glass Frog 3 mins)
-│   ├── 03/                                  # The Genesis Scan (Mô phỏng kính tương lai 5 mins)
-│   ├── how_loneliness_hurts_your_body/      # Kịch bản khoa học tâm lý
-│   ├── minimax_h3/                          # Kịch bản siêu anh hùng & anime
-│   ├── msr_midnight_snack_heist/            # Kịch bản hài động vật "Đại náo tủ lạnh"
-│   ├── phim_HD/                             # Kịch bản sinh vật cổ đại
-│   └── psychology/                          # Kịch bản tâm lý học hành vi
-│
-├── README.md                                # Tài liệu hướng dẫn sử dụng
-└── LICENSE                                  # Giấy phép mã nguồn mở MIT
-```
 
 ---
 
