@@ -1,33 +1,32 @@
-# Active Context — AI Video Studio: LTX-2.5 & MiniMax H3
+# Active Context — Open Video Lab: LTX-2.5 (MSR V2) & MiniMax H3
 
-> Trạng thái hiện tại của dự án, các thay đổi gần nhất, và các bước tiếp theo.
+> Trạng thái hiện tại của dự án, các thay đổi vừa hoàn thiện và bước tiếp theo.
 
 ## 1. Trọng tâm hiện tại (Current Focus)
-- Đã hoàn thiện cấu trúc mã nguồn phân tách rõ ràng thành các thư mục chuyên biệt:
-  - `ltx/`: Các công cụ và notebook cho Lightricks LTX-2.5.
-  - `minimax/`: Các công cụ và notebook cho MiniMax H3 (kèm RIFE post-processor).
-  - `workflow/`: Lưu trữ các file JSON mẫu workflow ComfyUI.
-  - `scripts/`: Kho kịch bản và dataset mẫu MSR cho các thể loại khác nhau (phim tài liệu động vật, tâm lý học, viễn tưởng, hài hước).
-  - `memory-bank/`: Hệ thống tài liệu quản lý bộ nhớ và tri thức của dự án.
-- Bổ sung tài liệu đóng góp chuẩn mực [CONTRIBUTING.md](file:///C:/Users/lea26/OneDrive/Desktop/CLAUDE/code/CONTRIBUTING.md) với Contributor License Agreement (CLA).
-- Đảm bảo tính tương thích của Gradio UI trên cả phiên bản mới (Gradio 6.0+) và môi trường Google Colab.
+- **Chiến lược 2 luồng sản xuất:** Giữ **LTX-2.5 Distilled int8 + Licon MSR V2** làm luồng chính (tốc độ cao, 8 bước cố định, CFG 1.0, quy trình Draft Stage 1 → Refine Stage 2) và dùng **MiniMax H3 (`ref2va`)** làm luồng phụ cho các shot hero cần tương tác phức tạp / audio stereo 1-pass.
+- Đã hoàn tất nâng cấp đồng bộ cả `ltx/` và `minimax/` theo bộ tài liệu chính thức của ComfyUI, Lightricks, LiconStudio và MiniMax H3, đồng thời xây dựng bộ **A/B Benchmark 3 shot** để kiểm nghiệm thực tế.
 
-## 2. Các thay đổi gần đây (Recent Changes)
-- **Cập nhật MiniMax H3 Workflow:** Hỗ trợ Turbo LoRA 4-step/8-step và tải model VAE `int8_convrot` tiết kiệm 46% VRAM.
-- **Tích hợp RIFE Post-Processor:** Viết module `rife_postprocess.py` độc lập hoàn toàn, hỗ trợ nội suy video 24fps lên 48fps/96fps và giữ nguyên audio stereo.
-- **Bổ sung kịch bản mẫu chất lượng cao trong `scripts/`:**
-  - `01/`: Kịch bản phim tài liệu Bướm Vua (Monarch Butterfly) 5 phút + ảnh tham chiếu 3 góc độ 16:9.
-  - `02/`: Kịch bản Ếch Thủy Tinh (Glass Frog) 3 phút + ảnh chi tiết nội tạng và kẻ săn mồi.
-  - `03/`: Kịch bản Kính Tương Lai (The Genesis Scan).
-  - `04/`: Meme Statue Prank 30s + video thành phẩm kiểm nghiệm.
-  - `how_loneliness_hurts_your_body`: Kịch bản tâm lý học giải phẫu nỗi cô đơn.
-  - `minimax_h3`: Kịch bản siêu anh hùng & hành vi học kết hợp prompt audio tự nhiên.
-  - `msr_midnight_snack_heist`: Kịch bản hài động vật (Mèo đầu bếp, Corgi, Raccoon, Hamster) cùng video render thực tế.
-  - `phim_HD`: Thần thú thượng cổ tiên giới.
-  - `psychology`: Thao túng tâm lý công sở (Gaslighting) với 4 nhân vật thú và nhiều video thành phẩm.
-- **Nâng cấp hồ sơ CV kỹ sư (`cv_tieng_viet.tex`):** Tích hợp dự án chính thức [Open Video Lab](https://github.com/vinh-gogo/open-video-lab) vào vị trí Dự án Tiêu biểu số 1, nhấn mạnh điểm mạnh sinh video đa phương thức theo yêu cầu (T2V, I2V, First/Last Frame, MSR, A2V) và tối ưu hóa Low-VRAM.
+## 2. Các thay đổi gần nhất (Recent Changes)
+- **Nâng cấp LTX-2.5 lên MSR V2 + AVref & quy trình 2 bước Draft → Refine:**
+  - [ltx/download.py](../ltx/download.py): Chuyển mặc định sang `LTX-2.5-Licon-MSR-V2.safetensors`, bổ sung `soundfile` & `edge-tts`, giữ tắt Prompt Enhancer (~5GB), sửa lỗi typo `os.path.exists(_clip_dir, _fname)`.
+  - [ltx/ltx2_5_msr.py](../ltx/ltx2_5_msr.py):
+    - Nâng lên **Licon MSR V2** + hỗ trợ **AVref (`audio_ref1`, `audio_ref2`)** qua introspection `/object_info/ComfyUILTX25MSRMultiReferenceGuide`.
+    - Chuẩn hóa Distilled int8: mặc định `CFG = 1.0`, sửa công thức frame về `1 + floor(a*b/8)*8` (`8k+1`), `reference_frames` chọn `25`/`33`, tắt mặc định `use_quality_wrap` & `auto_speech_tts` (chỉ trích xuất TTS khi có khối `Speech:`/`[00:00-00:04]` rõ ràng).
+    - Bổ sung quy trình **Nháp Stage 1 (`SaveLatent`) → Duyệt shot → Stage 2 Refine (`LoadLatent` + Upscaler x2 + áp lại cùng bộ ref)**.
+    - Sửa routing `mode_select` cho cả 3 chế độ (MSR V2, Cinema Two-Stage, Ingredients IC-LoRA) và chuẩn hóa Gradio 6.0+ (`theme/css/js` chỉ trong `.launch()`).
+  - [ltx/ltx2_5_a2v.py](../ltx/ltx2_5_a2v.py) & [ltx/rife_postprocess.py](../ltx/rife_postprocess.py): Chuẩn hóa Gradio 6.0+, thêm `fuser -k 8188/tcp` & `expandable_segments:True`, và ưu tiên remux audio `-c:a copy`.
+- **Nâng cấp MiniMax H3 theo chuẩn ComfyUI Native R2V:**
+  - [minimax/download.py](../minimax/download.py): Bổ sung tùy chọn checkpoint **`pruned_w6a8` (16GB, ComfyUI ≥ 0.38.0)** song song `pruned_int8_convrot` (21GB), auto `git pull` ComfyUI, và **bỏ cài tự động SageAttention** (tránh méo cuối clip với `int8_convrot`).
+  - [minimax/minimax.py](../minimax/minimax.py):
+    - Sửa bug lưới frame từ `4n+1` sang đúng chuẩn **`17k + 5`**.
+    - Thêm Preset nhanh (**Draft `0.4MP` 864×480** vs **Final R2V/Speech `0.98MP` 1344×768, tắt Turbo 20–25 bước**), chọn checkpoint `int8_convrot`/`w6a8`, sửa lỗi double FFmpeg post-process và unreachable socket fallback.
+    - Hỗ trợ `split_prompts` thông minh cho cấu trúc R2V 6 phần (`<d>...</d>`), nút chèn khung 6 phần, nút gọi **MiniMax H3-Context-IR API** (`POST /v2/h3_context_ir`), và hiển thị thông báo điều khoản license `"Powered by MiniMax H3"`.
+  - [minimax/rife_postprocess.py](../minimax/rife_postprocess.py): Bổ sung kiểm tra & remux bảo toàn audio gốc `-c:a copy` + `if __name__ == "__main__":`.
+- **Tạo bộ A/B Benchmark 3 Shot:** [scripts/ab_benchmark_ltx_vs_minimax.md](../scripts/ab_benchmark_ltx_vs_minimax.md) dùng ảnh ref sẵn có trong `scripts/psychology/` và `scripts/cuu_menh_chien_vuong_eldoria/`.
+- **Đóng gói 2 Notebook Google Colab độc lập (1 file duy nhất / pipeline):**
+  - [ltx/LTX_2_5_MSR_V2_Colab.ipynb](../ltx/LTX_2_5_MSR_V2_Colab.ipynb): Gộp đầy đủ Cell 1 (`ltx/download.py` + form `#@param`), Cell 2 (`ltx/ltx2_5_msr.py`), Cell 3 (`ltx/rife_postprocess.py`).
+  - [minimax/MiniMax_H3_MSR_I2V_Colab.ipynb](../minimax/MiniMax_H3_MSR_I2V_Colab.ipynb): Cập nhật đồng bộ 100% với Cell 1 (`minimax/download.py` + form chọn `int8`/`w6a8`, `fp4`/`int8`, `DOWNLOAD_I2V_CHECKPOINT`), Cell 2 (`minimax/minimax.py`), Cell 3 (`minimax/rife_postprocess.py`).
 
 ## 3. Kế hoạch tiếp theo (Immediate Next Steps)
-1. **Kiểm thử trên Colab mới:** Xác thực quy trình chạy từ đầu đến cuối trên Google Colab với GPU T4 và L4 cho cả hai notebook MiniMax và LTX.
-2. **Đồng bộ hóa Preset Thông số:** Thêm các preset cấu hình nhanh trong giao diện Gradio (e.g., *Fast Draft*, *Cinematic HD*, *Ultra Smooth*).
-3. **Mở rộng hỗ trợ Webhook / Queue:** Cho phép xếp hàng nhiều prompt tạo video liên tiếp trong chế độ Storyboard không giám sát.
+1. **Chạy thực tế bộ A/B Benchmark 3 shot** trên GPU (Colab L4/A100 hoặc local) bằng [ab_benchmark_ltx_vs_minimax.md](../scripts/ab_benchmark_ltx_vs_minimax.md) và điền số đo vào bảng Scorecard.
+2. **Kiểm chứng `ComfyUI-LTX2.5-MSR` v1.2+ AVref** với file giọng mẫu thực tế (3–5s có nhẹ room tone) trên Shot 2.

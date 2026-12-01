@@ -1,81 +1,57 @@
-# System Patterns — AI Video Studio: LTX-2.5 & MiniMax H3
+# System Patterns — Open Video Lab: LTX-2.5 (MSR V2) & MiniMax H3
 
-> Kiến trúc hệ thống, các mẫu thiết kế (design patterns) và quy tắc luồng dữ liệu.
+> Kiến trúc hệ thống, luồng dữ liệu hai bước (Draft → Refine) và các quy tắc thiết kế cốt lõi.
 
 ## 1. Kiến trúc tổng thể (Architecture Overview)
 
 ```mermaid
 flowchart TD
     subgraph UI ["Gradio WebUI Layer (gradio >= 6.0)"]
-        UI_MSR["MSR Studio (4 Reference Images)"]
-        UI_I2V["I2V / FLF Studio (First & Last Frame)"]
-        UI_SB["Storyboard Sequential Studio"]
-        UI_RIFE["RIFE Post-Processor Tab"]
+        UI_LTX["LTX-2.5 MSR V2 Studio (Primary)"]
+        UI_A2V["LTX-2.5 A2V Studio"]
+        UI_MM["MiniMax H3 R2V / I2V Studio (Secondary)"]
+        UI_RIFE["RIFE v4.26 Post-Processor"]
     end
 
-    subgraph Controller ["Python Orchestration Layer"]
-        ServerCheck["ensure_server() & Health Probe"]
-        PromptBuilder["PromptRelay & Tag Formatter (<Picture 1..4>)"]
-        WorkflowGen["JSON Workflow Mutator"]
-        FFmpegEngine["FFmpeg Concat & Audio Muxer"]
+    subgraph LTX_Flow ["LTX-2.5 Draft-to-Refine Pattern"]
+        S1["Stage 1 Draft (8 steps, CFG 1.0, 1/2 res)"]
+        SaveLat["SaveLatent (video + audio .latent + JSON manifest)"]
+        Approve["User Review & Shot Selection"]
+        S2["Stage 2 Refine (LoadLatent -> Upscaler x2 -> Re-apply MSR V2 Refs -> Refine 4 steps)"]
+    end
+
+    subgraph MM_Flow ["MiniMax H3 Native R2V Pattern"]
+        CtxIR["Optional H3-Context-IR API (/v2/h3_context_ir)"]
+        Grid17["17k+5 Frame Grid & 6-Section <d> Prompt"]
+        R2V["MiniMaxH3ReferenceToVideo (pruned_int8_convrot / w6a8, Default Attention)"]
     end
 
     subgraph Backend ["ComfyUI Backend (Port 8188)"]
-        WS["WebSocket & REST Queue API"]
-        UNET["LTX-2.5 (22B) / MiniMax H3"]
-        CLIP["Gemma 12B / Qwen3-VL 32B (int8/fp4)"]
-        VAE["int8_convrot Video VAE"]
-        LoRA["Turbo LoRA (4-step / 8-step)"]
+        REST["REST Queue API (/prompt, /history, /object_info)"]
     end
 
-    subgraph Standalone ["RIFE AI Engine (Standalone)"]
-        ExtractFrames["FFmpeg Frame Split (24fps)"]
-        Flownet["Practical-RIFE v4.26 (PyTorch)"]
-        EncodeVideo["FFmpeg Render (48/96fps) + Remux Audio"]
-    end
-
-    UI_MSR --> Controller
-    UI_I2V --> Controller
-    UI_SB --> Controller
-    UI_RIFE --> Standalone
-
-    Controller --> ServerCheck
-    ServerCheck --> Backend
-    WorkflowGen --> WS
-    WS --> UNET
-    WS --> CLIP
-    WS --> VAE
-    WS --> LoRA
-
-    Backend --> FFmpegEngine
-    FFmpegEngine --> UI
-    Standalone --> UI
+    UI_LTX --> S1 --> SaveLat --> Approve --> S2
+    S1 --> REST
+    S2 --> REST
+    UI_A2V --> REST
+    UI_MM --> CtxIR --> Grid17 --> R2V --> REST
+    UI_RIFE -.->|"Standalone FFmpeg -c:a copy"| UI_RIFE
 ```
 
 ## 2. Các mẫu thiết kế chính (Key Patterns)
 
 ### A. Cell Isolation & Modular Execution
-- **Cell 1 (`download.py`):** Chỉ làm nhiệm vụ tải model, cài đặt custom nodes, giải nén và chuẩn bị tài nguyên. Tránh lẫn lộn logic chạy server.
-- **Cell 2 (`minimax.py` / `ltx2_5.py`):** Khởi chạy server ComfyUI ở chế độ background subprocess, kiểm tra trạng thái qua socket health-check, sau đó mount giao diện Gradio UI.
-- **Cell 3 (`rife_postprocess.py`):** Hoàn toàn độc lập (100% Standalone). Không cần ComfyUI chạy, có thể nhận video từ output của Cell 2 hoặc bất kỳ video nào do người dùng tải lên.
+- **Cell 1 (`download.py` / `download_a2v.py`):** Cài ComfyUI, custom nodes, đồng bộ symlink và tải model weights.
+- **Cell 2 (`ltx2_5_msr.py` / `ltx2_5_a2v.py` / `minimax.py`):** Quản lý ComfyUI background server (port `8188`, `expandable_segments:True`) và khởi chạy Gradio 6.0+ UI.
+- **Cell 3 (`ltx/rife_postprocess.py` / `minimax/rife_postprocess.py`):** 100% độc lập, không cần ComfyUI chạy, bảo toàn audio gốc bằng `-c:a copy`.
 
-### B. Dynamic Workflow Injection Pattern
-- Thay vì hardcode toàn bộ cấu trúc node trong mã Python, hệ thống load mẫu workflow JSON cơ sở (`workflow/`), sau đó dynamically clone và cập nhật các tham số:
-  - Tên ảnh đầu vào (`inputs.image` / `inputs.image_path`).
-  - Seed ngẫu nhiên hoặc cố định.
-  - Số bước lấy mẫu (steps) và cfg / sigmas.
-  - Câu nhắc tích cực (`positive`) và tiêu cực (`negative`).
-  - Đường dẫn file xuất ra.
+### B. Stage 1 Draft → Stage 2 Refine với Latent Serialization (LTX-2.5 MSR V2)
+- Thay vì render lại Stage 1 khi người dùng duyệt xong shot nháp, Stage 1 xuất video preview kèm 2 file `.latent` (`S1_crop_guides[2]` và `S1_sep_av[1]`) vào `output/msr_drafts/` cùng JSON manifest lưu nguyên vẹn bộ ảnh ref (`pic1..pic4`, `background`), `audio_ref1/2`, seed và prompt.
+- Khi bấm **Refine các Shot đã duyệt (Stage 2)**, hệ thống copy `.latent` sang `ComfyUI/input/`, nạp bằng `LoadLatent`, nâng phân giải qua `LTXVLatentUpsampler`, **áp lại `ComfyUILTX25MSRMultiReferenceGuide` với cùng bộ ref**, gắn tùy chọn Refine Details IC-LoRA, chạy 4 bước refine (`CFG = 1.0`) rồi giải mã `VAEDecodeTiled`.
 
-### C. Multi-Subject Reference Tag Mapping
-- Trong MiniMax H3, ảnh tham chiếu được tải vào thư mục `/content/ComfyUI/input/` và gán nhãn đại diện:
-  - `<Picture 1>` $\rightarrow$ Ảnh nhân vật chính 1
-  - `<Picture 2>` $\rightarrow$ Ảnh nhân vật 2 / Đối thủ / Bạn đồng hành
-  - `<Picture 3>` $\rightarrow$ Ảnh nhân vật 3 / Vật phẩm quan trọng
-  - `<Picture 4>` $\rightarrow$ Ảnh bối cảnh / Môi trường
-- Kịch bản prompt được chuẩn hóa để gọi chính xác tag `<Picture X>`, giúp mô hình chú ý vào đặc trưng visual tương ứng từ text encoder Qwen3-VL.
+### C. Runtime Schema Introspection (`/object_info`)
+- `ltx2_5_msr.py` truy vấn `/object_info/ComfyUILTX25MSRMultiReferenceGuide`, `/object_info/ComfyUILTX25MSRICLoRALoader` và `/object_info/CLIPLoader` để tự khớp tên LoRA/CLIP và tự nhận diện các cổng AVref mới (`audio_ref1`, `audio_ref2`) trên `ComfyUI-LTX2.5-MSR` v1.2+ mà không gây lỗi validation trên phiên bản cũ.
 
-### D. Storyboard Auto-Chaining Pattern (LTX-2.5)
-- **Nối cảnh mượt mà:** Trích xuất frame cuối cùng của Cảnh $N$ bằng OpenCV (`cv2.VideoCapture`), lưu tạm làm frame bắt đầu của Cảnh $N+1$.
-- **Bám nhân vật định kỳ / nghiêm ngặt:** Đan xen giữa ảnh tham chiếu gốc và frame nối tiếp để vừa giữ tính liền mạch của chuyển động, vừa không bị trôi (drift) diện mạo nhân vật sau nhiều cảnh liên tiếp.
-- **Nối file tự động:** Dùng FFmpeg `concat demuxer` nối liền các cảnh mà không cần re-encode làm giảm chất lượng.
+### D. Native Prompting Alignment (Không dùng Prompt Enhancer trên LTX; Hỗ trợ 6 phần & Context-IR trên H3)
+- **LTX-2.5 MSR V2:** Prompt 1 đoạn văn liền mạch thì hiện tại (không tag phẩy), nhãn mô tả slot ref ngắn gọn, lặp chủ ngữ ở từng mệnh đề hành động để tránh sinh bản sao (twin/clone); tắt `use_quality_wrap` và `auto_speech_tts` mặc định.
+- **MiniMax H3 R2V:** `split_prompts()` tự nhận diện prompt cấu trúc 6 phần (`subject_definitions:`, `retention_analysis:`, `shot_descriptions:` với `[0s-Xs]` và `<d>...</d>`, `overall_soundscape:`, `non_diegetic_music:`) để không cắt nhầm giữa các phần bằng `\n\n` (chỉ tách nhiều cảnh khi có dòng `---` hoặc khối `subject_definitions:` mới). Tùy chọn gọi API `POST https://api.minimax.io/v2/h3_context_ir` để làm giàu prompt mà không tạo video trên cloud.

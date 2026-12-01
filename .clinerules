@@ -11,8 +11,19 @@ This repository uses a structured **Memory Bank** located in `memory-bank/` to m
 - `memory-bank/progress.md`: Completed features, test milestones, and upcoming roadmap items.
 
 ## 2. Core Operational Constraints
-- **Cell Isolation:** Keep `download.py` (Cell 1), `minimax.py`/`ltx2_5.py` (Cell 2), and `rife_postprocess.py` (Cell 3) isolated in concerns and dependencies.
-- **Port Management:** Always perform health-checks on port 8188 and properly terminate stale ComfyUI processes before restarting.
+- **Cell Isolation:** Keep Cell 1 (`ltx/download.py`, `ltx/download_a2v.py`, `minimax/download.py`), Cell 2 (`ltx/ltx2_5_msr.py`, `ltx/ltx2_5_a2v.py`, `minimax/minimax.py`), and Cell 3 (`ltx/rife_postprocess.py`, `minimax/rife_postprocess.py`) isolated in concerns and dependencies.
+- **Port Management:** Always perform health-checks on port `8188` and properly terminate stale ComfyUI processes before restarting.
+- **LTX-2.5 (Primary Workflow — Distilled int8 + MSR V2):**
+  - Use `ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors` with **Licon MSR V2** (`LTX-2.5-Licon-MSR-V2.safetensors`, optional AVref `audio_ref1`/`audio_ref2`).
+  - Keep fixed distilled schedule (**8 steps, `CFG = 1.0`**) and **Prompt Enhancer OFF** (saves ~5GB VRAM and 1–2 min/shot).
+  - Always enforce `8k + 1` frame counts (`1 + floor(fps * duration / 8) * 8`) and dimensions divisible by `32`.
+  - Prefer 2-step production: **Stage 1 Draft** (save latents) → approve shots → **Stage 2 Refine** (upscale latent x2 + re-apply MSR V2 guide with the same refs + refine).
+- **MiniMax H3 (Secondary Workflow — Local R2V/I2V):**
+  - Support `pruned_int8_convrot` (21GB default) and `pruned_w6a8` (16GB, ComfyUI `>= 0.38.0`).
+  - Always enforce **`17k + 5`** frame counts (`max(5, round(dur*24)) + (5 - (max(5, round(dur*24)) % 17)) % 17`).
+  - Use Video VAE `int8_convrot` (ComfyUI `>= 0.36.0`) and **ComfyUI default attention** — do **not** enable SageAttention with `int8_convrot` (risk of end-of-clip distortion).
+  - Target `0.4MP` (`864×480`) for drafts and `0.98MP` (`1344×768`) for final renders; disable Turbo (`20–25` steps) whenever strong reference lock or spoken dialogue (`>= 12` steps) is needed.
+  - Respect MiniMax H3 license: free commercial use outside US/EU/UK/KR under $20M/yr revenue (territory rule applies to output usage too), with mandatory `"Powered by MiniMax H3"` attribution.
 - **VRAM Safeguards:** Use `PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True"`, VAE `int8_convrot`, and Qwen3-VL in `int8`/`fp4 AWQ`.
-- **Gradio Compatibility:** Ensure all UI code remains compatible with Gradio 6.0+.
-- **Audio Integrity:** When using RIFE post-processing, always extract and remux the original stereo audio with `-c:a copy` to preserve timing and synchronization.
+- **Gradio Compatibility:** Keep all UI code compatible with **Gradio 6.0+** (pass `theme`, `css`, `js` to `.launch()`, not `gr.Blocks()`).
+- **Audio Integrity:** When using RIFE post-processing or FFmpeg post-processing, preserve original stereo audio with `-c:a copy` (re-encode AAC only as compatibility fallback).

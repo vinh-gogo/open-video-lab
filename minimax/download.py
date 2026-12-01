@@ -1,41 +1,76 @@
-#@title 📦 Cell 1: Install ComfyUI + Tải Model (MSR & I2V) — UPGRADED
+#@title 📦 Cell 1: Install ComfyUI + Tải Model MiniMax H3 (R2V/MSR & I2V) — UPGRADED
 import os
 
 COMFYUI_ROOT = "/content/ComfyUI"
 
+# Chọn checkpoint diffusion muốn tải:
+# - "int8" (mặc định): pruned_int8_convrot (~21GB) — chuẩn cân bằng chất lượng/tốc độ
+# - "w6a8": pruned_w6a8 (~16GB) — nhỏ nhất cho GPU 16GB VRAM (yêu cầu ComfyUI >= 0.38.0)
+# - "both": tải cả int8_convrot và w6a8
+MINIMAX_CHECKPOINT_PRECISION = globals().get("MINIMAX_CHECKPOINT_PRECISION", "int8")
+
+# Chọn Text Encoder (Qwen3-VL 32B):
+# - "fp4" (mặc định): nvfp4 AWQ (~16GB) — gọn nhẹ cho Colab/GPU <= 24-40GB
+# - "int8": int8_convrot (~27GB) — cho GPU >= 40GB và đĩa trống lớn
+# - "both": tải cả hai
+MINIMAX_TEXT_ENCODER = globals().get("MINIMAX_TEXT_ENCODER", "fp4")
+
+# Tắt nếu chỉ cần chạy R2V/MSR (khóa nhân vật) để tiết kiệm ~16-21GB dung lượng đĩa
+DOWNLOAD_I2V_CHECKPOINT = globals().get("DOWNLOAD_I2V_CHECKPOINT", True)
+
+# Lưu ý: KHÔNG cài mặc định SageAttention vì khi kết hợp với checkpoint int8_convrot
+# có thể gây méo ở cuối clip. Chỉ bật True nếu bạn muốn tự thử nghiệm riêng.
+INSTALL_SAGE_ATTENTION = globals().get("INSTALL_SAGE_ATTENTION", False)
+
 MINIMAX_MODELS = [
-    # ---- 1. Shared Models (CLIP & VAE) ----
-    # Text Encoder — int8 (⭐ KHUYÊN DÙNG: cân bằng chất lượng/VRAM, 27GB)
-    ("https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors", f"{COMFYUI_ROOT}/models/text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors"),
-    # Text Encoder — fp4 AWQ (nhỏ nhất, 16GB, cho GPU ≤24GB)
-    ("https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors", f"{COMFYUI_ROOT}/models/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"),
-
-    # Video VAE — fp16 (fallback, vẫn giữ để tương thích)
-    ("https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_video_vae_fp16.safetensors", f"{COMFYUI_ROOT}/models/vae/minimax_h3_video_vae_fp16.safetensors"),
-
-    # Video VAE — int8_convrot (⭐ KHUYÊN DÙNG: nhanh 1.4-2.7x, chất lượng tương đương fp16)
+    # ---- 1. Shared VAE Models ----
+    # Video VAE — int8_convrot (⭐ KHUYÊN DÙNG: giải mã nhanh ~2x, cần ComfyUI >= 0.36.0)
     ("https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_video_vae_int8_convrot.safetensors", f"{COMFYUI_ROOT}/models/vae/minimax_h3_video_vae_int8_convrot.safetensors"),
+    # Video VAE — fp16 (fallback tương thích)
+    ("https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_video_vae_fp16.safetensors", f"{COMFYUI_ROOT}/models/vae/minimax_h3_video_vae_fp16.safetensors"),
 
     # Audio VAE
     ("https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_audio_vae_fp32.safetensors", f"{COMFYUI_ROOT}/models/vae/minimax_h3_audio_vae_fp32.safetensors"),
 
-    # ---- 2. MSR Models (Multi-Subject Reference) ----
-    ("https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors", f"{COMFYUI_ROOT}/models/diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors"),
+    # ---- 2. Turbo LoRAs (lưu ý: chỉ dùng để nháp nhanh; khóa nhân vật / thoại >= 12 bước nên TẮT Turbo) ----
     ("https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/loras/minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors", f"{COMFYUI_ROOT}/models/loras/minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors"),
-    # ⭐ MSR 8-step turbo — chất lượng tốt hơn 4-step, vẫn nhanh
     ("https://huggingface.co/lightx2v/Minimax-h3-Turbo/resolve/main/minimax_h3_ref2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors", f"{COMFYUI_ROOT}/models/loras/minimax_h3_ref2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors"),
-
-    # ---- 3. I2V Models (First/Last Frame Interpolation) ----
-    ("https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors", f"{COMFYUI_ROOT}/models/diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors"),
     ("https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/loras/minimax_h3_fl2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors", f"{COMFYUI_ROOT}/models/loras/minimax_h3_fl2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors"),
-    # ⭐ I2V 8-step turbo — motion mượt hơn, ít artifact hơn 4-step
     ("https://huggingface.co/lightx2v/Minimax-h3-Turbo/resolve/main/minimax_h3_fl2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors", f"{COMFYUI_ROOT}/models/loras/minimax_h3_fl2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors"),
-    # ⭐ I2V 4-step v1.2 — phiên bản mới nhất, audio cải thiện đáng kể
     ("https://huggingface.co/lightx2v/Minimax-h3-Turbo/resolve/main/minimax_h3_fl2v_turbo_4step_v1.2_768p_comfyui_bf16.safetensors", f"{COMFYUI_ROOT}/models/loras/minimax_h3_fl2v_turbo_4step_v1.2_768p_comfyui_bf16.safetensors"),
 
-    # ---- 4. Upscaler Model (Real-ESRGAN x4 — Video Post-Processing) ----
+    # ---- 3. Upscaler Model (Real-ESRGAN x4 — Video Post-Processing) ----
     ("https://huggingface.co/ai-forever/Real-ESRGAN/resolve/main/RealESRGAN_x4.pth", f"{COMFYUI_ROOT}/models/upscale_models/RealESRGAN_x4.pth"),
 ]
+
+if MINIMAX_TEXT_ENCODER in ("fp4", "both"):
+    MINIMAX_MODELS.append(
+        ("https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors", f"{COMFYUI_ROOT}/models/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors")
+    )
+if MINIMAX_TEXT_ENCODER in ("int8", "both"):
+    MINIMAX_MODELS.append(
+        ("https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors", f"{COMFYUI_ROOT}/models/text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors")
+    )
+
+if MINIMAX_CHECKPOINT_PRECISION in ("int8", "both"):
+    # R2V / MSR — pruned_int8_convrot (~21GB, mặc định)
+    MINIMAX_MODELS.append(
+        ("https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors", f"{COMFYUI_ROOT}/models/diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors")
+    )
+    if DOWNLOAD_I2V_CHECKPOINT:
+        MINIMAX_MODELS.append(
+            ("https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors", f"{COMFYUI_ROOT}/models/diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors")
+        )
+
+if MINIMAX_CHECKPOINT_PRECISION in ("w6a8", "both"):
+    # R2V / MSR — pruned_w6a8 (~16GB, nhỏ nhất, yêu cầu ComfyUI >= 0.38.0)
+    MINIMAX_MODELS.append(
+        ("https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/diffusion_models/minimax_h3_ref2va_pruned_w6a8.safetensors", f"{COMFYUI_ROOT}/models/diffusion_models/minimax_h3_ref2va_pruned_w6a8.safetensors")
+    )
+    if DOWNLOAD_I2V_CHECKPOINT:
+        MINIMAX_MODELS.append(
+            ("https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/diffusion_models/minimax_h3_fl2va_pruned_w6a8.safetensors", f"{COMFYUI_ROOT}/models/diffusion_models/minimax_h3_fl2va_pruned_w6a8.safetensors")
+        )
 
 def download_models(models):
     has_aria2 = os.system("which aria2c > /dev/null 2>&1") == 0
@@ -52,6 +87,9 @@ def download_models(models):
 def setup_comfyui():
     if not os.path.exists(f"{COMFYUI_ROOT}/main.py"):
         os.system(f"git clone https://github.com/comfyanonymous/ComfyUI {COMFYUI_ROOT}")
+    else:
+        print("🔄 Cập nhật ComfyUI lên bản mới nhất (cần >= 0.36.0 cho VAE int8, >= 0.38.0 cho w6a8)...")
+        os.system(f"cd {COMFYUI_ROOT} && git pull -q")
     if os.path.exists(f"{COMFYUI_ROOT}/requirements.txt"):
         os.system(f"pip install -q -r {COMFYUI_ROOT}/requirements.txt")
 
@@ -61,7 +99,7 @@ def install_custom_nodes():
     os.makedirs(cn_dir, exist_ok=True)
 
     nodes_to_install = [
-        # SageAttention — tăng tốc attention kernel, giảm VRAM
+        # KJNodes — tiện ích xử lý tensor/image trong ComfyUI
         ("https://github.com/kijai/ComfyUI-KJNodes.git", "ComfyUI-KJNodes"),
         # Video Helper Suite — quản lý frame sequences tốt hơn
         ("https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite.git", "ComfyUI-VideoHelperSuite"),
@@ -90,10 +128,13 @@ setup_comfyui()
 os.system("pip install -q uv")
 os.system("uv pip install -q --system gradio opencv-python accelerate diffusers einops sentencepiece av spandrel aiohttp")
 
-# Cài SageAttention để tăng tốc (optional, sẽ skip nếu không cài được)
-print("\n🔧 Cài đặt SageAttention (tăng tốc attention)...")
-os.system("pip install -q sageattention 2>/dev/null || true")
+# Lưu ý: Mặc định dùng attention gốc của ComfyUI để tránh méo cuối clip khi dùng int8_convrot.
+if INSTALL_SAGE_ATTENTION:
+    print("\n🔧 Cài đặt SageAttention (opt-in — cảnh báo: có thể gây méo cuối clip với int8_convrot)...")
+    os.system("pip install -q sageattention 2>/dev/null || true")
+else:
+    print("\n✅ Bỏ qua SageAttention (dùng attention mặc định của ComfyUI để đảm bảo ổn định với int8_convrot).")
 
 download_models(MINIMAX_MODELS)
 install_custom_nodes()
-print("\n🎉 HOÀN TẤT CELL 1! (Upgraded — Video VAE int8 + Upscaler + Custom Nodes)")
+print(f"\n🎉 HOÀN TẤT CELL 1! (Checkpoint: {MINIMAX_CHECKPOINT_PRECISION} · Video VAE int8_convrot · Default Attention)")

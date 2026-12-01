@@ -312,20 +312,34 @@ def process_rife_live(selected_file, uploaded_file, mode, custom_fps, scale_mode
     final_output_path = os.path.join(RIFE_OUTPUT, f"{final_name}_RIFE_{out_fps_str}.mp4")
 
     if video_has_audio and os.path.exists(audio_file) and os.path.getsize(audio_file) > 100:
+        # Ưu tiên stream-copy (-c:a copy) để giữ nguyên 100% chất lượng & timing âm thanh gốc
         mux_cmd = [
             "ffmpeg", "-y",
             "-i", rife_raw_video,
             "-i", audio_file,
             "-c:v", "copy",
-            "-c:a", "aac",
-            "-b:a", "192k",
+            "-c:a", "copy",
             "-shortest",
             final_output_path
         ]
+        res_mux = subprocess.run(mux_cmd, capture_output=True)
+        if res_mux.returncode != 0 or not os.path.exists(final_output_path) or os.path.getsize(final_output_path) < 1024:
+            # Fallback encode AAC chỉ khi codec âm thanh gốc không tương thích container MP4
+            mux_cmd_fallback = [
+                "ffmpeg", "-y",
+                "-i", rife_raw_video,
+                "-i", audio_file,
+                "-c:v", "copy",
+                "-c:a", "aac",
+                "-b:a", "192k",
+                "-shortest",
+                final_output_path
+            ]
+            subprocess.run(mux_cmd_fallback, capture_output=True)
     else:
         mux_cmd = ["ffmpeg", "-y", "-i", rife_raw_video, "-c", "copy", final_output_path]
+        subprocess.run(mux_cmd, capture_output=True)
 
-    subprocess.run(mux_cmd, capture_output=True)
     shutil.rmtree(session_dir, ignore_errors=True)
 
     elapsed = time.time() - t0
@@ -379,7 +393,7 @@ def build_and_launch():
     #rife-header { background: linear-gradient(135deg, #0284c7 0%, #1e40af 100%);
                    border-radius:14px; padding:18px 24px; color:#fff; margin-bottom:14px; }
     """
-    with gr.Blocks(theme=gr.themes.Soft(primary_hue="blue"), css=css, title="LTX-2.5 RIFE Post-Processor") as demo:
+    with gr.Blocks(title="LTX-2.5 RIFE Post-Processor") as demo:
         with gr.Row(elem_id="rife-header"):
             gr.Markdown(
                 "## 🎞️ LTX-2.5 Video Polish: RIFE Frame Interpolation (Live)\n"
@@ -433,7 +447,14 @@ def build_and_launch():
         )
 
     print("\n🌐 Đang khởi động máy chủ Gradio...")
-    demo.queue().launch(share=True, server_name="0.0.0.0", server_port=7860, show_error=True)
+    demo.queue().launch(
+        share=True,
+        server_name="0.0.0.0",
+        server_port=7860,
+        show_error=True,
+        theme=gr.themes.Soft(primary_hue="blue"),
+        css=css,
+    )
 
 
 if __name__ == "__main__":

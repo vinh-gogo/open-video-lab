@@ -113,9 +113,11 @@ def is_server_running(port=8188):
 
 
 def start_comfyui(low_vram=True):
+    os.system("fuser -k 8188/tcp 2>/dev/null || true")
+    os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
     cmd = ["python", "main.py", "--listen", "127.0.0.1", "--port", "8188", "--disable-auto-launch"]
     if low_vram:
-        cmd += ["--lowvram"]
+        cmd += ["--lowvram", "--cache-none"]
     else:
         cmd += ["--highvram"]
 
@@ -646,7 +648,7 @@ custom_css = """
 .btn-primary { background: linear-gradient(135deg, #6366f1, #8b5cf6) !important; color: white !important; font-weight: 600 !important; }
 """
 
-with gr.Blocks(title="LTX-2.5 A2V Studio - Audio to Video", css=custom_css) as demo:
+with gr.Blocks(title="LTX-2.5 A2V Studio - Audio to Video") as demo:
     gr.HTML(
         """
         <div id="a2v-header">
@@ -741,4 +743,4 @@ with gr.Blocks(title="LTX-2.5 A2V Studio - Audio to Video", css=custom_css) as d
 
 
 if __name__ == "__main__":
-    demo.queue().launch(share=True, inbrowser=True)
+    demo.queue().launch(share=True, inbrowser=True, css=custom_css)

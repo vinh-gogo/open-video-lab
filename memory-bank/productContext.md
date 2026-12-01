@@ -9,14 +9,18 @@
 - **Phức tạp khi sử dụng ComfyUI:** Giao diện node ComfyUI tuy mạnh mẽ nhưng phức tạp, khó tiếp cận với người sáng tạo nội dung không chuyên về kỹ thuật.
 
 ## 2. Giải pháp của hệ thống (Solution)
-- **Multi-Subject Reference (MSR):** Cho phép người dùng tải lên từ 1 đến 4 ảnh tham chiếu (`<Picture 1>` đến `<Picture 4>`) và gọi tên trực tiếp trong câu nhắc để khóa chặt nhận dạng nhân vật và bối cảnh.
-- **Omni-Modal Audio-Visual:** Sử dụng MiniMax H3 để tạo đồng thời video 768p và âm thanh stereo (thoại + tiếng động + nhạc nền) trong cùng 1 pass inference.
-- **Tối ưu hóa đa tầng:**
-  - Tích hợp Turbo LoRA (4-step / 8-step) giảm thời gian sinh video xuống còn dưới 1 phút.
-  - Lượng tử hóa mô hình sang `int8_convrot` và `fp4 AWQ`, giảm 46% VRAM.
-  - Tiled VAE Decoding giúp tránh lỗi Out-Of-Memory (OOM).
-- **Giao diện Gradio WebUI hiện đại (Gradio 6.0+):** Ẩn toàn bộ độ phức tạp của ComfyUI phía sau backend, cung cấp giao diện web trực quan với các tab điều khiển rõ ràng, slider điều chỉnh thông số và preview tức thì.
-- **Tự động ghép nối Storyboard & Làm mượt:** Tự động ghép nối các cảnh liên tiếp bằng FFmpeg và nâng FPS lên 48fps/96fps bằng RIFE AI.
+- **Đường chính — LTX-2.5 Distilled `int8` + Licon MSR V2 (+ AVref):**
+  - Khóa từ 1 đến 4 ảnh tham chiếu (`pic1`..`pic4`, `background`) kèm tùy chọn tham chiếu giọng nói (`audio_ref1`, `audio_ref2`) để giữ nhất quán ngoại hình và chất giọng xuyên suốt cảnh quay.
+  - Lịch cố định 8 bước (`CFG = 1.0`), tắt Prompt Enhancer (~5GB / +1–2 phút), tốc độ điều khiển qua độ phân giải và số frame (`8k + 1`).
+  - Quy trình **2 giai đoạn (Draft → Refine)**: nháp nhanh bằng Stage 1 (lưu latent), chọn các shot đạt yêu cầu rồi chạy Stage 2 (upscale latent 2x, áp lại guide với cùng bộ ref rồi refine 4 bước).
+- **Đường phụ — MiniMax H3 (33B Audio-Visual chạy local):**
+  - Dùng checkpoint pruned `pruned_int8_convrot` (21GB mặc định) hoặc `pruned_w6a8` (16GB, ComfyUI `>= 0.38.0`), chế độ `ref2va` (R2V) cho khóa nhân vật.
+  - Khung độ phân giải thực tế: nháp **0.4MP (`864×480`)**, final **0.98MP (`1344×768`)** (vượt quá không tăng chi tiết).
+  - Bật mặc định **20–25 bước (tắt Turbo)** khi cần khớp nhân vật và thoại (`>= 12` bước cho giọng nói); Video VAE `int8_convrot` tăng tốc giải mã ~2×; dùng **Default Attention** (không bật SageAttention với `int8_convrot` để tránh méo cuối clip).
+  - Hỗ trợ mẫu prompt 6 phần chính thức (kèm thẻ thoại `<d>...</d>`) và gọi **H3-Context-IR API** để làm giàu prompt mà không tạo video.
+  - Tuân thủ điều khoản bản quyền MiniMax H3: ghi `"Powered by MiniMax H3"`, miễn phí thương mại ngoài Mỹ/EU/Anh/Hàn và doanh thu < 20 triệu USD/năm (áp dụng cả nơi dùng output).
+- **Bộ A/B Benchmark:** So sánh trực tiếp cùng 3 shot mẫu giữa LTX-2.5 MSR V2 và MiniMax H3 R2V để chọn pipeline tốt nhất theo kết quả thực tế.
+- **Giao diện Gradio WebUI hiện đại (Gradio 6.0+):** Ẩn độ phức tạp của ComfyUI backend, tách biệt 3 Cell (Tải model → Chạy Studio → RIFE 48fps/96fps) kèm bảo toàn âm thanh (`-c:a copy`).
 
 ## 3. Đối tượng sử dụng (User Personas)
 - **Content Creators / YouTubers / TikTokers:** Cần sản xuất video ngắn, phim tài liệu, hoặc video hoạt hình với nhân vật cố định.

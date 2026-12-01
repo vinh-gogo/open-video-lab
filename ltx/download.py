@@ -104,7 +104,7 @@ else:
 
 pip_install(
     "torchsde einops diffusers accelerate av spandrel albumentations "
-    "onnx opencv-python onnxruntime tqdm ipywidgets gradio"
+    "onnx opencv-python onnxruntime tqdm ipywidgets gradio soundfile edge-tts"
 )
 
 COMFYUI_ROOT = "/content/ComfyUI"
@@ -159,16 +159,19 @@ _print_lock = threading.Lock()
 UNET_FILENAME              = globals().get("UNET_FILENAME", "ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors")
 TEXT_ENCODER_BF16_FILENAME  = "gemma4-12b-with-proj-ltx-2.5-bf16.safetensors"
 TEXT_ENCODER_INT8_FILENAME  = "gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors"
-TEXT_ENCODER_FILENAME      = globals().get("TEXT_ENCODER_FILENAME", TEXT_ENCODER_BF16_FILENAME)
+TEXT_ENCODER_FILENAME      = globals().get("TEXT_ENCODER_FILENAME", TEXT_ENCODER_INT8_FILENAME)
 VIDEO_VAE_FILENAME         = "ltx-2.5-video-vae-bf16.safetensors"
 AUDIO_VAE_FILENAME         = "ltx-2.5-audio-vae-bf16.safetensors"
 SPATIAL_UPSCALER_FILENAME  = "ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors"
 
 # Character Consistency LoRAs & Fast Inference:
-# 1. Licon MSR LoRA (Multi-Subject Reference)
-MSR_LORA_FILENAME          = "LTX-2.5-Licon-MSR-V1.safetensors"
-# 2. Official Lightricks Distilled LoRA 450 (8-step fast inference)
+# 1. Licon MSR V2 LoRA (Multi-Subject Reference + AVref Audio Reference, ~2.22GB)
+MSR_LORA_FILENAME          = globals().get("MSR_LORA_FILENAME", "LTX-2.5-Licon-MSR-V2.safetensors")
+MSR_V1_LORA_FILENAME       = "LTX-2.5-Licon-MSR-V1.safetensors"
+DOWNLOAD_MSR_V1            = globals().get("DOWNLOAD_MSR_V1", False)
+# 2. Official Lightricks Distilled LoRA 450 (chỉ cần nếu dùng base dev model, KHÔNG cần khi dùng distilled transformer)
 DISTILLED_LORA_FILENAME    = "ltx-2.5-22b-distilled-lora-450-bf16.safetensors"
+DOWNLOAD_DISTILLED_LORA    = globals().get("DOWNLOAD_DISTILLED_LORA", False)
 # 3. Official Lightricks Refine Details IC-LoRA (Stage 2 Sharpness Refiner)
 REFINE_DETAILS_LORA_FILENAME = "ltx-2.5-22b-ic-lora-refine-details-1.0.safetensors"
 # 4. Official Lightricks Ingredients LoRA (Reference Sheet)
@@ -176,9 +179,11 @@ INGREDIENTS_LORA_FILENAME  = "ltx-2.3-22b-ic-lora-ingredients-0.9.safetensors"
 # 5. Real-ESRGAN x4 Post-processing Upscaler
 REALESRGAN_FILENAME        = "RealESRGAN_x4.pth"
 
+# Lưu ý: KHÔNG tải Prompt Enhancer (gemma4_e2b_it ~5GB) để tiết kiệm VRAM & tránh tốn thêm 1-2 phút/shot.
 # Cấu hình tải Text Encoder:
-# Mặc định tải bản BF16 chính thức (24GB). Nếu DOWNLOAD_INT8_TEXT_ENCODER=True, tải thêm bản INT8 (12GB) để dự phòng.
+# Mặc định tải bản INT8 (~12GB) nhanh nhẹ cho Colab/local. Đặt DOWNLOAD_BF16_TEXT_ENCODER=True nếu có RAM/GPU >= 40GB.
 DOWNLOAD_INT8_TEXT_ENCODER = globals().get("DOWNLOAD_INT8_TEXT_ENCODER", True)
+DOWNLOAD_BF16_TEXT_ENCODER = globals().get("DOWNLOAD_BF16_TEXT_ENCODER", False)
 
 
 def dl(url, dest, fname, connections=8, gated=False):
@@ -221,16 +226,20 @@ def dl(url, dest, fname, connections=8, gated=False):
 
 
 DOWNLOAD_JOBS = [
-    # 1. Diffusion Model (UNet int8 convrot) ~22GB
+    # 1. Diffusion Model (Distilled int8 convrot — lịch cố định 8 bước, CFG=1.0) ~22GB
     (f"https://huggingface.co/Lightricks/LTX-2.5/resolve/main/diffusion_models/{UNET_FILENAME}",
      f"{COMFYUI_ROOT}/models/diffusion_models", UNET_FILENAME, True),
-
-    # 2. Text Encoder BF16 (Gemma 4 12B with Proj - Chuẩn cao cấp) ~24GB
-    (f"https://huggingface.co/Lightricks/LTX-2.5/resolve/main/text_encoders/{TEXT_ENCODER_BF16_FILENAME}",
-     f"{COMFYUI_ROOT}/models/text_encoders", TEXT_ENCODER_BF16_FILENAME, True),
 ]
 
+if DOWNLOAD_BF16_TEXT_ENCODER:
+    # 2a. Text Encoder BF16 (Gemma 4 12B with Proj - Chuẩn cao cấp) ~24GB
+    DOWNLOAD_JOBS.append((
+        f"https://huggingface.co/Lightricks/LTX-2.5/resolve/main/text_encoders/{TEXT_ENCODER_BF16_FILENAME}",
+        f"{COMFYUI_ROOT}/models/text_encoders", TEXT_ENCODER_BF16_FILENAME, True
+    ))
+
 if DOWNLOAD_INT8_TEXT_ENCODER:
+    # 2b. Text Encoder INT8 (Gemma 4 12B with Proj - Nhẹ VRAM/RAM) ~12GB
     DOWNLOAD_JOBS.append((
         f"https://huggingface.co/Lightricks/LTX-2.5/resolve/main/text_encoders/{TEXT_ENCODER_INT8_FILENAME}",
         f"{COMFYUI_ROOT}/models/text_encoders", TEXT_ENCODER_INT8_FILENAME, True
@@ -241,7 +250,7 @@ DOWNLOAD_JOBS.extend([
     (f"https://huggingface.co/Lightricks/LTX-2.5/resolve/main/vae/{VIDEO_VAE_FILENAME}",
      f"{COMFYUI_ROOT}/models/vae", VIDEO_VAE_FILENAME, True),
 
-    # 4. Audio VAE
+    # 4. Audio VAE (cũng dùng cho AVref audio_ref1/audio_ref2 trong MSR V2)
     (f"https://huggingface.co/Lightricks/LTX-2.5/resolve/main/vae/{AUDIO_VAE_FILENAME}",
      f"{COMFYUI_ROOT}/models/vae", AUDIO_VAE_FILENAME, True),
 
@@ -249,22 +258,30 @@ DOWNLOAD_JOBS.extend([
     (f"https://huggingface.co/Lightricks/LTX-2.5/resolve/main/latent_upscale_models/{SPATIAL_UPSCALER_FILENAME}",
      f"{COMFYUI_ROOT}/models/latent_upscale_models", SPATIAL_UPSCALER_FILENAME, True),
 
-    # 6. MSR LoRA (Multi-Subject Reference)
-    ("https://huggingface.co/LiconStudio/LTX-2.5-Multiple-Subject-Reference/resolve/main/LTX-2.5-Licon-MSR-V1.safetensors",
+    # 6. Licon MSR V2 LoRA (Multi-Subject Reference + AVref, ~2.22GB)
+    (f"https://huggingface.co/LiconStudio/LTX-2.5-Multiple-Subject-Reference/resolve/main/{MSR_LORA_FILENAME}",
      f"{COMFYUI_ROOT}/models/loras/ltx2.5", MSR_LORA_FILENAME, False),
 
-    # 7. Official Lightricks Distilled LoRA 450 (Fast 8-step inference LoRA)
-    ("https://huggingface.co/Lightricks/LTX-2.5/resolve/main/loras/ltx-2.5-22b-distilled-lora-450-bf16.safetensors",
-     f"{COMFYUI_ROOT}/models/loras", DISTILLED_LORA_FILENAME, True),
-
-    # 8. Official Lightricks IC-LoRA Refine Details (Stage 2 Super Sharpness Refiner) — GATED!
+    # 7. Official Lightricks IC-LoRA Refine Details (Stage 2 Super Sharpness Refiner) — GATED!
     ("https://huggingface.co/Lightricks/LTX-2.5-22b-IC-LoRA-Refine-Details/resolve/main/ltx-2.5-22b-ic-lora-refine-details-1.0.safetensors",
      f"{COMFYUI_ROOT}/models/loras", REFINE_DETAILS_LORA_FILENAME, True),
 
-    # 9. Real-ESRGAN x4
+    # 8. Real-ESRGAN x4
     ("https://huggingface.co/ai-forever/Real-ESRGAN/resolve/main/RealESRGAN_x4.pth",
      f"{COMFYUI_ROOT}/models/upscale_models", REALESRGAN_FILENAME, False),
 ])
+
+if DOWNLOAD_MSR_V1:
+    DOWNLOAD_JOBS.append((
+        f"https://huggingface.co/LiconStudio/LTX-2.5-Multiple-Subject-Reference/resolve/main/{MSR_V1_LORA_FILENAME}",
+        f"{COMFYUI_ROOT}/models/loras/ltx2.5", MSR_V1_LORA_FILENAME, False
+    ))
+
+if DOWNLOAD_DISTILLED_LORA:
+    DOWNLOAD_JOBS.append((
+        "https://huggingface.co/Lightricks/LTX-2.5/resolve/main/loras/ltx-2.5-22b-distilled-lora-450-bf16.safetensors",
+        f"{COMFYUI_ROOT}/models/loras", DISTILLED_LORA_FILENAME, True
+    ))
 
 # Tải song song tối đa 3 file, 8 luồng/file
 with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
@@ -276,7 +293,7 @@ try:
     _lora_dir = os.path.join(COMFYUI_ROOT, "models", "loras")
     _sub_dir = os.path.join(_lora_dir, "ltx2.5")
     os.makedirs(_sub_dir, exist_ok=True)
-    for _fname in [MSR_LORA_FILENAME, DISTILLED_LORA_FILENAME, REFINE_DETAILS_LORA_FILENAME]:
+    for _fname in [MSR_LORA_FILENAME, MSR_V1_LORA_FILENAME, DISTILLED_LORA_FILENAME, REFINE_DETAILS_LORA_FILENAME]:
         _src = os.path.join(_sub_dir, _fname)
         _dst = os.path.join(_lora_dir, _fname)
         if os.path.exists(_src) and not os.path.exists(_dst):
@@ -327,7 +344,7 @@ try:
                 os.symlink(_src, _dst)
             except Exception:
                 import shutil; shutil.copy2(_src, _dst)
-        elif os.path.exists(_clip_dir, _fname) and not os.path.exists(_te_dir, _fname):
+        elif os.path.exists(_dst) and not os.path.exists(_src):
             try:
                 os.symlink(_dst, _src)
             except Exception:
@@ -338,7 +355,7 @@ except Exception:
 # --------------------------------------------------------------------------
 # [4/4] Báo cáo kết quả
 # --------------------------------------------------------------------------
-critical_fails = [f for f in _FAILED_DOWNLOADS if f not in (DISTILLED_LORA_FILENAME, TEXT_ENCODER_INT8_FILENAME)]
+critical_fails = [f for f in _FAILED_DOWNLOADS if f not in (DISTILLED_LORA_FILENAME, MSR_V1_LORA_FILENAME)]
 
 if critical_fails:
     log(
@@ -353,13 +370,12 @@ else:
     display(HTML(
         "<div style='padding:15px;background-color:#e8f5e9;border-left:5px solid #4caf50;"
         "border-radius:4px;color:#2e7d32;font-family:sans-serif;'>"
-        "<b>✨ Initialization Complete!</b> Hệ thống LTX-2.5 Cinema Studio đã sẵn sàng 100%.<br>"
-        "🧬 <b>MSR LoRA:</b> <code>models/loras/ltx2.5/LTX-2.5-Licon-MSR-V1.safetensors</code><br>"
+        "<b>✨ Initialization Complete!</b> Hệ thống LTX-2.5 MSR V2 Studio đã sẵn sàng 100%.<br>"
+        f"🧬 <b>MSR V2 LoRA (+ AVref):</b> <code>models/loras/ltx2.5/{MSR_LORA_FILENAME}</code><br>"
         "✨ <b>Refine Details LoRA 1.0 (Stage 2):</b> <code>models/loras/ltx-2.5-22b-ic-lora-refine-details-1.0.safetensors</code><br>"
-        "🔤 <b>Text Encoder:</b> Gemma 4 12B BF16 (Chuẩn cao cấp trong <code>models/text_encoders/</code>)<br>"
+        "🔤 <b>Text Encoder:</b> Gemma 4 12B (BF16 / INT8 trong <code>models/text_encoders/</code> · Đã tắt Prompt Enhancer ~5GB)<br>"
         "🚀 <b>Spatial Upscaler x2:</b> <code>models/latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors</code><br>"
-        "⚡ <b>Distilled LoRA 450:</b> <code>models/loras/ltx-2.5-22b-distilled-lora-450-bf16.safetensors</code><br>"
-        "📦 <b>Core Transformer:</b> <code>ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors</code> + VAEs<br>"
+        "📦 <b>Core Transformer:</b> <code>ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors</code> (8 steps, CFG 1.0) + Video/Audio VAEs<br>"
         "👉 Sẵn sàng chuyển sang <b>Cell 2 (%run ltx/ltx2_5_msr.py)</b> để khởi chạy Gradio Live Studio!"
         "</div>"
     ))

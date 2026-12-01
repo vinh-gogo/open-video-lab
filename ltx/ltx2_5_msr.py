@@ -1,12 +1,14 @@
-#@title 🎬 Cell 2: LTX-2.5 Studio — Multi-Subject Reference, Ingredients & Cinema I2V — UPGRADED
+#@title 🎬 Cell 2: LTX-2.5 MSR V2 Studio — Multi-Subject Reference (+ AVref), Stage 1 Draft → Stage 2 Refine
 # ==============================================================================
 # Cell 2: Giao diện Gradio Live tạo video chất lượng điện ảnh với Lightricks LTX-2.5.
-# Hỗ trợ 3 chế độ quay phim hàng đầu:
-#  1. 🎭 MSR 2-Stage (Multi-Subject Reference: tới 4 nhân vật + bối cảnh + Start Frame)
-#  2. 🧪 Ingredients IC-LoRA (Bám nhân vật/đạo cụ theo Reference Sheet chính thức)
-#  3. 🎥 Cinema Two-Stage I2V/T2V (Tạo cảnh phim chuẩn nét cao x2 Spatial Upscaler)
+# Chuẩn kiến trúc Distilled int8 (8 bước cố định, CFG = 1.0, tắt Prompt Enhancer):
+#  1. 🎭 MSR V2 (Licon MSR V2 + AVref Audio Reference: tới 5 Act động -> 4 slot + BG + 2 Audio Ref)
+#     - Hỗ trợ quy trình 2 bước chuẩn: Nháp Stage 1 (lưu latent) -> Duyệt shot -> Refine Stage 2 (cùng bộ ref)
+#     - Hoặc chạy Full 2-Stage liền mạch
+#  2. 🎥 Cinema Two-Stage I2V/T2V (x2 Spatial Upscaler + Refine Details LoRA)
+#  3. 🧪 Ingredients IC-LoRA (Reference Sheet chính thức)
 #
-# Yêu cầu: Cell 1 (download.py) đã chạy thành công trước đó.
+# Yêu cầu: Cell 1 (ltx/download.py) đã chạy thành công trước đó.
 # ==============================================================================
 
 import glob
@@ -28,6 +30,7 @@ import gradio as gr
 # ==============================================================================
 INPUT_DIR  = "/content/ComfyUI/input/"
 OUTPUT_DIR = "/content/ComfyUI/output/"
+DRAFTS_DIR = os.path.join(OUTPUT_DIR, "msr_drafts")
 COMFYUI_DIR = "/content/ComfyUI"
 COMFYUI_LOG_PATH = "/content/comfyui.log"
 
@@ -36,12 +39,15 @@ TEXT_ENCODER_BF16_FILENAME = "gemma4-12b-with-proj-ltx-2.5-bf16.safetensors"
 TEXT_ENCODER_BF16_URL      = "https://huggingface.co/Lightricks/LTX-2.5/resolve/main/text_encoders/gemma4-12b-with-proj-ltx-2.5-bf16.safetensors"
 TEXT_ENCODER_INT8_FILENAME = "gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors"
 TEXT_ENCODER_INT8_URL      = "https://huggingface.co/Lightricks/LTX-2.5/resolve/main/text_encoders/gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors"
-TEXT_ENCODER_FILENAME     = globals().get("TEXT_ENCODER_FILENAME",     TEXT_ENCODER_BF16_FILENAME)
+TEXT_ENCODER_FILENAME     = globals().get("TEXT_ENCODER_FILENAME",     TEXT_ENCODER_INT8_FILENAME)
 VIDEO_VAE_FILENAME        = globals().get("VIDEO_VAE_FILENAME",        "ltx-2.5-video-vae-bf16.safetensors")
 AUDIO_VAE_FILENAME        = globals().get("AUDIO_VAE_FILENAME",        "ltx-2.5-audio-vae-bf16.safetensors")
 SPATIAL_UPSCALER_FILENAME = globals().get("SPATIAL_UPSCALER_FILENAME", "ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors")
 SPATIAL_UPSCALER_URL      = "https://huggingface.co/Lightricks/LTX-2.5/resolve/main/latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors"
-MSR_LORA_FILENAME         = globals().get("MSR_LORA_FILENAME",         "ltx2.5/LTX-2.5-Licon-MSR-V1.safetensors")
+MSR_V2_LORA_FILENAME      = "LTX-2.5-Licon-MSR-V2.safetensors"
+MSR_V2_LORA_URL           = "https://huggingface.co/LiconStudio/LTX-2.5-Multiple-Subject-Reference/resolve/main/LTX-2.5-Licon-MSR-V2.safetensors"
+MSR_V1_LORA_FILENAME      = "LTX-2.5-Licon-MSR-V1.safetensors"
+MSR_LORA_FILENAME         = globals().get("MSR_LORA_FILENAME",         f"ltx2.5/{MSR_V2_LORA_FILENAME}")
 INGREDIENTS_LORA_FILENAME = globals().get("INGREDIENTS_LORA_FILENAME", "ltx-2.3-22b-ic-lora-ingredients-0.9.safetensors")
 DISTILLED_LORA_FILENAME   = globals().get("DISTILLED_LORA_FILENAME",   "ltx-2.5-22b-distilled-lora-450-bf16.safetensors")
 DISTILLED_LORA_URL        = "https://huggingface.co/Lightricks/LTX-2.5/resolve/main/loras/ltx-2.5-22b-distilled-lora-450-bf16.safetensors"
@@ -51,18 +57,14 @@ REFINE_DETAILS_LORA_URL      = "https://huggingface.co/Lightricks/LTX-2.5-22b-IC
 
 LATENT_GROUP_FRAMES = 8
 
-# Chuẩn Sigmas chính thức của LTX-2.5 Distilled (8 bước) và Refinement (4 bước)
+# Chuẩn Sigmas chính thức của LTX-2.5 Distilled (lịch cố định 8 bước, CFG=1.0) và Stage 2 Refinement (4 bước)
 SIGMAS_PASS1 = "1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0"
 SIGMAS_PASS2 = "0.85, 0.7250, 0.4219, 0.0"
 
-QUALITY_PREFIX = (
-    "Cinematic 35mm film footage, soft diffused natural lighting, master cinematography, "
-    "sharp organic focus, subtle film grain, authentic texture, "
-)
-QUALITY_SUFFIX = (
-    ", lifelike skin texture, matte finish, smooth cinematic camera movement, highly detailed features, "
-    "temporal consistency, synchronized natural sound and acoustics"
-)
+# Lưu ý LTX-2.5 Prompt Guide: mặc định KHÔNG tự chèn tag phẩy (use_quality_wrap=False).
+# Nếu người dùng chủ động bật wrapper, chỉ thêm câu văn tự nhiên ngắn gọn theo thì hiện tại.
+QUALITY_PREFIX = "Captured on 35mm cinema film with soft natural lighting and subtle organic grain. "
+QUALITY_SUFFIX = " Natural motion, coherent physics, and synchronized environmental acoustics flow smoothly throughout the shot."
 
 NEGATIVE_PROMPT_DEFAULT = (
     "talking head, webcam, facecam, streamer box, reaction video, presenter in corner, "
@@ -427,16 +429,17 @@ def extract_scene_speech(prompt, scene_index=1):
     shot1_text = m_s1.group(1).strip() if m_s1 else ""
     shot2_text = m_s2.group(1).strip() if m_s2 else ""
 
-    # 2. Nếu không có timestamp, trích xuất từ câu trong ngoặc kép ở khối Speech/Lời thoại
+    # 2. Nếu không có timestamp, chỉ trích xuất khi có khối Speech/Voiceover/Lời thoại/Dialogue tường minh
+    # (tránh cắt nhầm thoại native trong ngoặc kép của prompt tiếng Anh LTX-2.5)
     if not shot1_text and not shot2_text:
         speech_match = re.search(r"(?i)\b(?:Speech|Voiceover|Lời thoại|Dialogue)\b[^:\n]*[:=]\s*(.*)", prompt)
-        search_target = speech_match.group(1) if speech_match else prompt
-        quotes = re.findall(r"[\"“]([^\"”]{6,})[\"”]", search_target)
-        if len(quotes) >= 2:
-            shot1_text = quotes[0].strip()
-            shot2_text = quotes[1].strip()
-        elif len(quotes) == 1:
-            shot1_text = quotes[0].strip()
+        if speech_match:
+            quotes = re.findall(r"[\"“]([^\"”]{6,})[\"”]", speech_match.group(1))
+            if len(quotes) >= 2:
+                shot1_text = quotes[0].strip()
+                shot2_text = quotes[1].strip()
+            elif len(quotes) == 1:
+                shot1_text = quotes[0].strip()
 
     full_speech = " ".join(filter(None, [shot1_text, shot2_text]))
     return {
@@ -546,6 +549,7 @@ def ensure_lora_symlinks():
         sub_dir = os.path.join(lora_dir, "ltx2.5")
         os.makedirs(sub_dir, exist_ok=True)
         sync_files = [
+            "LTX-2.5-Licon-MSR-V2.safetensors",
             "LTX-2.5-Licon-MSR-V1.safetensors",
             "ltx-2.5-22b-distilled-lora-450-bf16.safetensors",
             "ltx-2.5-22b-ic-lora-refine-details-1.0.safetensors",
@@ -747,6 +751,100 @@ def ensure_refine_details_lora():
     return ok
 
 
+def ensure_msr_lora_v2():
+    """Tự động tải LTX-2.5-Licon-MSR-V2.safetensors (~2.22GB, public) nếu chưa có."""
+    sub_dir = os.path.join(COMFYUI_DIR, "models", "loras", "ltx2.5")
+    root_dir = os.path.join(COMFYUI_DIR, "models", "loras")
+    os.makedirs(sub_dir, exist_ok=True)
+    target = os.path.join(sub_dir, MSR_V2_LORA_FILENAME)
+    alt = os.path.join(root_dir, MSR_V2_LORA_FILENAME)
+    if (os.path.exists(target) and os.path.getsize(target) > 1024 * 1024 * 50) or \
+       (os.path.exists(alt) and os.path.getsize(alt) > 1024 * 1024 * 50):
+        ensure_lora_symlinks()
+        return True
+
+    cmd = [
+        "aria2c", "--console-log-level=warn", "-c",
+        "-x", "8", "-s", "8", "-k", "1M",
+        "-d", sub_dir, "-o", MSR_V2_LORA_FILENAME, MSR_V2_LORA_URL,
+    ]
+    try:
+        subprocess.run(cmd, capture_output=True, text=True)
+    except Exception:
+        pass
+
+    if not (os.path.exists(target) and os.path.getsize(target) > 1024 * 1024 * 50):
+        try:
+            req = urllib.request.Request(MSR_V2_LORA_URL, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=300) as resp, open(target, "wb") as f:
+                shutil.copyfileobj(resp, f)
+        except Exception:
+            pass
+
+    ensure_lora_symlinks()
+    return os.path.exists(target) and os.path.getsize(target) > 1024 * 1024 * 50
+
+
+def inspect_msr_guide_schema():
+    """
+    Truy vấn /object_info/ComfyUILTX25MSRMultiReferenceGuide để kiểm tra các cổng mở rộng của MSR V2
+    (như audio_ref1, audio_ref2, audio_latent) nhằm tương thích 100% giữa bản cũ và v1.2.0+.
+    """
+    schema = {"inputs": set(), "outputs": ["positive", "negative", "latent"]}
+    try:
+        url = "http://127.0.0.1:8188/object_info/ComfyUILTX25MSRMultiReferenceGuide"
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            data = json.loads(resp.read().decode())
+        node_info = data.get("ComfyUILTX25MSRMultiReferenceGuide", {})
+        inp = node_info.get("input", {})
+        for group in ("required", "optional"):
+            if isinstance(inp.get(group), dict):
+                schema["inputs"].update(inp[group].keys())
+        out_names = node_info.get("output_name") or node_info.get("output")
+        if isinstance(out_names, list) and out_names:
+            schema["outputs"] = [str(x).lower() for x in out_names]
+    except Exception:
+        # Mặc định cho phép audio_ref1/audio_ref2 theo chuẩn ComfyUI-LTX2.5-MSR v1.2.0+
+        schema["inputs"] = {
+            "positive", "negative", "vae", "latent", "msr_parameters",
+            "pic1", "pic2", "pic3", "pic4", "background",
+            "audio_ref1", "audio_ref2",
+        }
+    return schema
+
+
+def _attach_msr_audio_refs(wf, msr_inputs, prefix, avae_ref, audio_ref1_name, audio_ref2_name, schema, audio_latent_ref=None, guide_node_id=None):
+    """
+    Gắn audio_ref1 / audio_ref2 (AVref ghép với pic1 / pic2) qua LTXVAudioVAEEncode nếu node hỗ trợ.
+    Đồng thời tự nhận diện cổng audio_latent (input/output thứ 4) từ /object_info để tương thích mọi bản v1.2+.
+    Trả về reference cho audio_latent để nối vào LTXVConcatAVLatent.
+    """
+    supported = schema.get("inputs", set())
+    attached_any = False
+    for idx, aud_name in ((1, audio_ref1_name), (2, audio_ref2_name)):
+        key = f"audio_ref{idx}"
+        if aud_name and (not supported or key in supported):
+            load_id = f"{prefix}_load_audref{idx}"
+            enc_id = f"{prefix}_enc_audref{idx}"
+            if load_id not in wf:
+                wf[load_id] = {"class_type": "LoadAudio", "inputs": {"audio": aud_name}}
+            if enc_id not in wf:
+                wf[enc_id] = {
+                    "class_type": "LTXVAudioVAEEncode",
+                    "inputs": {"audio": [load_id, 0], "audio_vae": avae_ref},
+                }
+            msr_inputs[key] = [enc_id, 0]
+            attached_any = True
+
+    if audio_latent_ref is not None and "audio_latent" in supported:
+        msr_inputs["audio_latent"] = audio_latent_ref
+        outs = schema.get("outputs", [])
+        if guide_node_id and len(outs) >= 4 and "audio" in outs[3]:
+            return [guide_node_id, 3]
+    return audio_latent_ref
+
+
 def resolve_comfy_lora_name(target_name, class_type="ComfyUILTX25MSRICLoRALoader"):
     """
     Tự động truy vấn ComfyUI /object_info để lấy chính xác tên file LoRA
@@ -938,6 +1036,14 @@ def find_latest_video(preferred_prefix=None):
     return max(mp4_files, key=os.path.getmtime)
 
 
+def find_latest_latent(prefix_substring):
+    """Tìm file .latent mới nhất do SaveLatent xuất ra trong ComfyUI/output/."""
+    candidates = glob.glob(f"{OUTPUT_DIR}**/*{prefix_substring}*.latent", recursive=True)
+    if not candidates:
+        return None
+    return max(candidates, key=os.path.getmtime)
+
+
 def trim_ref_frames(video_path, target_duration_s, fps):
     cmd = ["ffprobe", "-v", "error", "-select_streams", "v:0",
            "-show_entries", "format=duration", "-of", "csv=p=0", video_path]
@@ -1079,7 +1185,7 @@ def submit_and_wait_gen(workflow, scene_label="", max_wait_seconds=1800, poll_in
 
 
 # ==============================================================================
-# WORKFLOW BUILDER 1: MSR 2-STAGE (ĐÃ FIX TOÀN DIỆN & THÊM START FRAME)
+# WORKFLOW BUILDER 1: MSR V2 (+ AVref) — HỖ TRỢ NHÁP STAGE 1 (LƯU LATENT) & 2-STAGE
 # ==============================================================================
 def build_msr_workflow(
     *,
@@ -1091,19 +1197,23 @@ def build_msr_workflow(
     fps=24,
     duration=10,
     seed=0,
-    video_cfg=1.1,
+    video_cfg=1.0,
     audio_cfg=1.0,
     msr_lora_name=None,
-    msr_lora_strength=0.85,
+    msr_lora_strength=1.0,
     pic1_name=None,
     pic2_name=None,
     pic3_name=None,
     pic4_name=None,
     background_name=None,
+    audio_ref1_name=None,
+    audio_ref2_name=None,
     start_frame_name=None,
     msr_strength=0.7,
     reference_frames="33",
     run_stage2=True,
+    save_draft_latents=False,
+    draft_tag=None,
     use_distilled_lora=False,
     distilled_lora_strength=1.0,
     text_encoder_name=None,
@@ -1112,9 +1222,10 @@ def build_msr_workflow(
 ):
     if negative_text is None:
         negative_text = NEGATIVE_PROMPT_DEFAULT
-    target_lora = msr_lora_name or MSR_LORA_FILENAME or "LTX-2.5-Licon-MSR-V1.safetensors"
+    target_lora = msr_lora_name or MSR_LORA_FILENAME or MSR_V2_LORA_FILENAME
     actual_msr_lora = resolve_comfy_lora_name(target_lora, "ComfyUILTX25MSRICLoRALoader")
     actual_clip_name = resolve_comfy_clip_name(text_encoder_name or TEXT_ENCODER_FILENAME)
+    guide_schema = inspect_msr_guide_schema()
     if seed is None:
         seed = 0
 
@@ -1129,7 +1240,7 @@ def build_msr_workflow(
         ("background", background_name),
     ]
 
-    # ---- Stage 1: Half Resolution ----
+    # ---- Stage 1: Half Resolution (Distilled int8 cố định 8 bước, CFG=1.0) ----
     wf = {
         "S1_unet":  {"class_type": "UNETLoader",  "inputs": {"unet_name": UNET_FILENAME, "weight_dtype": "default"}},
         "S1_clip":  {"class_type": "CLIPLoader",  "inputs": {"clip_name": actual_clip_name, "type": "ltxv", "device": "default"}},
@@ -1155,7 +1266,8 @@ def build_msr_workflow(
         "S1_width":       {"class_type": "INTConstant",    "inputs": {"value": half_w}},
         "S1_height":      {"class_type": "INTConstant",    "inputs": {"value": half_h}},
         "S1_fps":         {"class_type": "FloatConstant",  "inputs": {"value": float(safe_fps)}},
-        "S1_frames_expr": {"class_type": "ComfyMathExpression", "inputs": {"expression": "a*b+1", "values.a": ["S1_fps", 0], "values.b": int(duration)}},
+        # Chuẩn LTX-2.5: số frame bắt buộc tuân thủ 8k + 1 ở mọi mức FPS (24/25/30)
+        "S1_frames_expr": {"class_type": "ComfyMathExpression", "inputs": {"expression": "1 + floor(a*b/8)*8", "values.a": ["S1_fps", 0], "values.b": int(duration)}},
         "S1_empty_vid":   {"class_type": "EmptyLTXVLatentVideo", "inputs": {"width": ["S1_width", 0], "height": ["S1_height", 0], "length": ["S1_frames_expr", 1], "batch_size": 1}},
         "S1_empty_aud":   {"class_type": "LTXVEmptyLatentAudio", "inputs": {"audio_vae": ["S1_avae", 0], "frames_number": ["S1_frames_expr", 1], "frame_rate": ["S1_fps", 0], "batch_size": 1}},
         "S1_relay": {
@@ -1169,7 +1281,7 @@ def build_msr_workflow(
         "S1_ltxv_cond": {"class_type": "LTXVConditioning", "inputs": {"positive": ["S1_relay", 1], "negative": ["S1_neg_enc", 0], "frame_rate": ["S1_fps", 0]}},
     })
 
-    # MSR Guide Node
+    # MSR V2 Guide Node (+ tùy chọn AVref audio_ref1/audio_ref2 ghép với pic1/pic2)
     msr_s1 = {
         "positive": ["S1_ltxv_cond", 0], "negative": ["S1_ltxv_cond", 1],
         "vae": ["S1_vvae", 0], "latent": ["S1_empty_vid", 0],
@@ -1181,6 +1293,10 @@ def build_msr_workflow(
         if img:
             wf[f"S1_load_{slot}"] = {"class_type": "LoadImage", "inputs": {"image": img}}
             msr_s1[slot] = [f"S1_load_{slot}", 0]
+    s1_aud_for_concat = _attach_msr_audio_refs(
+        wf, msr_s1, "S1", ["S1_avae", 0], audio_ref1_name, audio_ref2_name, guide_schema,
+        audio_latent_ref=["S1_empty_aud", 0], guide_node_id="S1_msr_guide",
+    )
     wf["S1_msr_guide"] = {"class_type": "ComfyUILTX25MSRMultiReferenceGuide", "inputs": msr_s1}
 
     # Sampler & Stage 1 Decode
@@ -1189,7 +1305,7 @@ def build_msr_workflow(
         "S1_noise":       {"class_type": "RandomNoise",         "inputs": {"noise_seed": int(seed)}},
         "S1_sampler_sel": {"class_type": "KSamplerSelect",      "inputs": {"sampler_name": "euler_ancestral"}},
         "S1_sigmas":      {"class_type": "ManualSigmas",        "inputs": {"sigmas": SIGMAS_PASS1}},
-        "S1_concat_av":   {"class_type": "LTXVConcatAVLatent", "inputs": {"video_latent": ["S1_msr_guide", 2], "audio_latent": ["S1_empty_aud", 0]}},
+        "S1_concat_av":   {"class_type": "LTXVConcatAVLatent", "inputs": {"video_latent": ["S1_msr_guide", 2], "audio_latent": s1_aud_for_concat}},
         "S1_sample":      {"class_type": "SamplerCustomAdvanced", "inputs": {"noise": ["S1_noise", 0], "guider": ["S1_guider", 0], "sampler": ["S1_sampler_sel", 0], "sigmas": ["S1_sigmas", 0], "latent_image": ["S1_concat_av", 0]}},
         "S1_sep_av":      {"class_type": "LTXVSeparateAVLatent", "inputs": {"av_latent": ["S1_sample", 0]}},
         "S1_crop_guides": {"class_type": "LTXVCropGuides",      "inputs": {"positive": ["S1_msr_guide", 0], "negative": ["S1_msr_guide", 1], "latent": ["S1_sep_av", 0]}},
@@ -1199,10 +1315,21 @@ def build_msr_workflow(
         "S1_save":        {"class_type": "SaveVideo",           "inputs": {"video": ["S1_create_vid", 0], "filename_prefix": "output/LTX25_MSR_Stage1", "format": "auto", "codec": "auto"}},
     })
 
+    if save_draft_latents:
+        tag = draft_tag or f"shot_{int(time.time())}"
+        wf["S1_save_vid_latent"] = {
+            "class_type": "SaveLatent",
+            "inputs": {"samples": ["S1_crop_guides", 2], "filename_prefix": f"msr_drafts/{tag}_vid"},
+        }
+        wf["S1_save_aud_latent"] = {
+            "class_type": "SaveLatent",
+            "inputs": {"samples": ["S1_sep_av", 1], "filename_prefix": f"msr_drafts/{tag}_aud"},
+        }
+
     if not run_stage2:
         return wf
 
-    # ---- Stage 2: Spatial Upscale x2 + Refiner ----
+    # ---- Stage 2: Spatial Upscale x2 + Áp lại MSR V2 Guide với cùng bộ ref + Refine ----
     s2_model = ["S1_msr_loader", 0]
     if use_refine_lora:
         actual_refine = resolve_comfy_lora_name(REFINE_DETAILS_LORA_FILENAME, "LoraLoaderModelOnly")
@@ -1239,11 +1366,15 @@ def build_msr_workflow(
     for slot, img in pic_slot_map:
         if img:
             msr_s2[slot] = [f"S1_load_{slot}", 0]
+    s2_aud_for_concat = _attach_msr_audio_refs(
+        wf, msr_s2, "S1", ["S1_avae", 0], audio_ref1_name, audio_ref2_name, guide_schema,
+        audio_latent_ref=["S1_sep_av", 1], guide_node_id="S2_msr_guide",
+    )
     wf["S2_msr_guide"] = {"class_type": "ComfyUILTX25MSRMultiReferenceGuide", "inputs": msr_s2}
 
     # Stage 2 Sampling & Decode: S2_crop_guides nhận trực tiếp conditioning từ S2_msr_guide để cắt sạch reference frames
     wf.update({
-        "S2_concat_av":   {"class_type": "LTXVConcatAVLatent",   "inputs": {"video_latent": ["S2_msr_guide", 2], "audio_latent": ["S1_sep_av", 1]}},
+        "S2_concat_av":   {"class_type": "LTXVConcatAVLatent",   "inputs": {"video_latent": ["S2_msr_guide", 2], "audio_latent": s2_aud_for_concat}},
         "S2_dual_guider": {"class_type": "LTXVDualCFGGuider",    "inputs": {"model": ["S2_relay", 0], "positive": ["S2_msr_guide", 0], "negative": ["S2_msr_guide", 1], "video_cfg": float(video_cfg), "audio_cfg": float(audio_cfg)}},
         "S2_noise":       {"class_type": "RandomNoise",           "inputs": {"noise_seed": int(seed)}},
         "S2_sampler_sel": {"class_type": "KSamplerSelect",        "inputs": {"sampler_name": "euler"}},
@@ -1261,6 +1392,142 @@ def build_msr_workflow(
 
 
 # ==============================================================================
+# WORKFLOW BUILDER 1B: MSR V2 STAGE 2 REFINE ĐỘC LẬP (TỪ LATENT STAGE 1 ĐÃ DUYỆT)
+# ==============================================================================
+def build_msr_stage2_refine_workflow(
+    *,
+    vid_latent_filename,
+    aud_latent_filename,
+    prompt_relay_desc,
+    prompt_main,
+    negative_text=None,
+    fps=24,
+    seed=0,
+    video_cfg=1.0,
+    audio_cfg=1.0,
+    msr_lora_name=None,
+    msr_lora_strength=1.0,
+    pic1_name=None,
+    pic2_name=None,
+    pic3_name=None,
+    pic4_name=None,
+    background_name=None,
+    audio_ref1_name=None,
+    audio_ref2_name=None,
+    msr_strength=0.7,
+    reference_frames="33",
+    use_distilled_lora=False,
+    distilled_lora_strength=1.0,
+    text_encoder_name=None,
+    use_refine_lora=True,
+    refine_lora_strength=0.6,
+):
+    """
+    Chạy RIÊNG Stage 2 cho shot đã duyệt ở Stage 1:
+    LoadLatent (video + audio) -> LTXVLatentUpsampler x2 -> Áp lại MSR V2 Guide với CÙNG bộ ref -> Refine 4 bước.
+    """
+    if negative_text is None:
+        negative_text = NEGATIVE_PROMPT_DEFAULT
+    target_lora = msr_lora_name or MSR_LORA_FILENAME or MSR_V2_LORA_FILENAME
+    actual_msr_lora = resolve_comfy_lora_name(target_lora, "ComfyUILTX25MSRICLoRALoader")
+    actual_clip_name = resolve_comfy_clip_name(text_encoder_name or TEXT_ENCODER_FILENAME)
+    guide_schema = inspect_msr_guide_schema()
+    safe_fps = snap_fps_safe(fps)
+
+    pic_slot_map = [
+        ("pic1", pic1_name),
+        ("pic2", pic2_name),
+        ("pic3", pic3_name),
+        ("pic4", pic4_name),
+        ("background", background_name),
+    ]
+
+    wf = {
+        "S2_unet": {"class_type": "UNETLoader", "inputs": {"unet_name": UNET_FILENAME, "weight_dtype": "default"}},
+        "S2_clip": {"class_type": "CLIPLoader", "inputs": {"clip_name": actual_clip_name, "type": "ltxv", "device": "default"}},
+        "S2_vvae": {"class_type": "VAELoader",  "inputs": {"vae_name": VIDEO_VAE_FILENAME}},
+        "S2_avae": {"class_type": "VAELoader",  "inputs": {"vae_name": AUDIO_VAE_FILENAME}},
+        "S2_load_vid_latent": {"class_type": "LoadLatent", "inputs": {"latent": vid_latent_filename}},
+        "S2_load_aud_latent": {"class_type": "LoadLatent", "inputs": {"latent": aud_latent_filename}},
+    }
+
+    base_model = ["S2_unet", 0]
+    if use_distilled_lora:
+        actual_distilled = resolve_comfy_lora_name(DISTILLED_LORA_FILENAME, "LoraLoaderModelOnly")
+        wf["S2_distilled_lora"] = {
+            "class_type": "LoraLoaderModelOnly",
+            "inputs": {"model": ["S2_unet", 0], "lora_name": actual_distilled, "strength_model": float(distilled_lora_strength)},
+        }
+        base_model = ["S2_distilled_lora", 0]
+
+    wf["S2_msr_loader"] = {
+        "class_type": "ComfyUILTX25MSRICLoRALoader",
+        "inputs": {"model": base_model, "lora_name": actual_msr_lora, "strength_model": float(msr_lora_strength)},
+    }
+
+    s2_model = ["S2_msr_loader", 0]
+    if use_refine_lora:
+        actual_refine = resolve_comfy_lora_name(REFINE_DETAILS_LORA_FILENAME, "LoraLoaderModelOnly")
+        wf["S2_refine_lora"] = {
+            "class_type": "LoraLoaderModelOnly",
+            "inputs": {"model": ["S2_msr_loader", 0], "lora_name": actual_refine, "strength_model": float(refine_lora_strength)},
+        }
+        s2_model = ["S2_refine_lora", 0]
+
+    wf.update({
+        "S2_neg_enc":        {"class_type": "CLIPTextEncode", "inputs": {"clip": ["S2_clip", 0], "text": negative_text}},
+        "S2_fps":            {"class_type": "FloatConstant",  "inputs": {"value": float(safe_fps)}},
+        "S2_upscale_loader": {"class_type": "LatentUpscaleModelLoader", "inputs": {"model_name": SPATIAL_UPSCALER_FILENAME}},
+        "S2_upsampler":      {"class_type": "LTXVLatentUpsampler", "inputs": {"samples": ["S2_load_vid_latent", 0], "upscale_model": ["S2_upscale_loader", 0], "vae": ["S2_vvae", 0]}},
+        "S2_relay": {
+            "class_type": "PromptRelayEncode",
+            "inputs": {
+                "model": s2_model, "clip": ["S2_clip", 0], "latent": ["S2_upsampler", 0],
+                "global_prompt": prompt_relay_desc or "", "local_prompts": prompt_main,
+                "segment_lengths": "", "epsilon": 0.001,
+            },
+        },
+        "S2_ltxv_cond": {
+            "class_type": "LTXVConditioning",
+            "inputs": {"positive": ["S2_relay", 1], "negative": ["S2_neg_enc", 0], "frame_rate": ["S2_fps", 0]},
+        },
+    })
+
+    msr_s2 = {
+        "positive": ["S2_ltxv_cond", 0], "negative": ["S2_ltxv_cond", 1],
+        "vae": ["S2_vvae", 0], "latent": ["S2_upsampler", 0],
+        "msr_parameters": ["S2_msr_loader", 1],
+        "strength": float(msr_strength), "reference_frames": str(reference_frames),
+        "use_tiled_encode": False, "tile_size": 256, "tile_overlap": 0,
+    }
+    for slot, img in pic_slot_map:
+        if img:
+            wf[f"S2_load_{slot}"] = {"class_type": "LoadImage", "inputs": {"image": img}}
+            msr_s2[slot] = [f"S2_load_{slot}", 0]
+    s2_aud_for_concat = _attach_msr_audio_refs(
+        wf, msr_s2, "S2", ["S2_avae", 0], audio_ref1_name, audio_ref2_name, guide_schema,
+        audio_latent_ref=["S2_load_aud_latent", 0], guide_node_id="S2_msr_guide",
+    )
+    wf["S2_msr_guide"] = {"class_type": "ComfyUILTX25MSRMultiReferenceGuide", "inputs": msr_s2}
+
+    wf.update({
+        "S2_concat_av":   {"class_type": "LTXVConcatAVLatent",   "inputs": {"video_latent": ["S2_msr_guide", 2], "audio_latent": s2_aud_for_concat}},
+        "S2_dual_guider": {"class_type": "LTXVDualCFGGuider",    "inputs": {"model": ["S2_relay", 0], "positive": ["S2_msr_guide", 0], "negative": ["S2_msr_guide", 1], "video_cfg": float(video_cfg), "audio_cfg": float(audio_cfg)}},
+        "S2_noise":       {"class_type": "RandomNoise",           "inputs": {"noise_seed": int(seed)}},
+        "S2_sampler_sel": {"class_type": "KSamplerSelect",        "inputs": {"sampler_name": "euler"}},
+        "S2_sigmas":      {"class_type": "ManualSigmas",          "inputs": {"sigmas": SIGMAS_PASS2}},
+        "S2_sample":      {"class_type": "SamplerCustomAdvanced", "inputs": {"noise": ["S2_noise", 0], "guider": ["S2_dual_guider", 0], "sampler": ["S2_sampler_sel", 0], "sigmas": ["S2_sigmas", 0], "latent_image": ["S2_concat_av", 0]}},
+        "S2_sep_av":      {"class_type": "LTXVSeparateAVLatent",  "inputs": {"av_latent": ["S2_sample", 0]}},
+        "S2_crop_guides": {"class_type": "LTXVCropGuides",        "inputs": {"positive": ["S2_msr_guide", 0], "negative": ["S2_msr_guide", 1], "latent": ["S2_sep_av", 0]}},
+        "S2_vae_tiled":   {"class_type": "VAEDecodeTiled",        "inputs": {"samples": ["S2_crop_guides", 2], "vae": ["S2_vvae", 0], "tile_size": 512, "overlap": 64, "temporal_size": 64, "temporal_overlap": 16}},
+        "S2_aud_decode":  {"class_type": "LTXVAudioVAEDecode",   "inputs": {"samples": ["S2_sep_av", 1], "audio_vae": ["S2_avae", 0]}},
+        "S2_create_vid":  {"class_type": "CreateVideo",           "inputs": {"images": ["S2_vae_tiled", 0], "audio": ["S2_aud_decode", 0], "fps": float(safe_fps)}},
+        "S2_save":        {"class_type": "SaveVideo",             "inputs": {"video": ["S2_create_vid", 0], "filename_prefix": "output/LTX25_MSR_Stage2_Refine", "format": "auto", "codec": "auto"}},
+    })
+    return wf
+
+
+# ==============================================================================
 # WORKFLOW BUILDER 2: INGREDIENTS IC-LORA (OFFICIAL REFERENCE SHEET)
 # ==============================================================================
 def build_ingredients_workflow(
@@ -1273,7 +1540,7 @@ def build_ingredients_workflow(
     fps=24,
     duration=5,
     seed=0,
-    video_cfg=1.1,
+    video_cfg=1.0,
     use_distilled_lora=False,
     distilled_lora_strength=1.0,
     text_encoder_name=None,
@@ -1355,7 +1622,8 @@ def build_cinema_workflow(
     fps=24,
     duration=5,
     seed=0,
-    video_cfg=1.1,
+    video_cfg=1.0,
+    run_stage2=True,
     use_distilled_lora=False,
     distilled_lora_strength=1.0,
     text_encoder_name=None,
@@ -1411,6 +1679,15 @@ def build_cinema_workflow(
         "sep_av":      {"class_type": "LTXVSeparateAVLatent", "inputs": {"av_latent": ["sample", 0]}},
     })
 
+    if not run_stage2:
+        wf.update({
+            "vdecode":  {"class_type": "VAEDecodeTiled", "inputs": {"samples": ["sep_av", 0], "vae": ["vvae", 0], "tile_size": 512, "overlap": 64, "temporal_size": 64, "temporal_overlap": 16}},
+            "adecode":  {"class_type": "LTXVAudioVAEDecode", "inputs": {"samples": ["sep_av", 1], "audio_vae": ["avae", 0]}},
+            "make_vid": {"class_type": "CreateVideo", "inputs": {"images": ["vdecode", 0], "audio": ["adecode", 0], "fps": float(safe_fps)}},
+            "save":     {"class_type": "SaveVideo", "inputs": {"video": ["make_vid", 0], "filename_prefix": "output/LTX25_CinemaStage1", "format": "auto", "codec": "auto"}},
+        })
+        return wf
+
     s2_guider = ["guider", 0]
     if use_refine_lora:
         actual_refine = resolve_comfy_lora_name(REFINE_DETAILS_LORA_FILENAME, "LoraLoaderModelOnly")
@@ -1443,57 +1720,81 @@ def build_cinema_workflow(
 
 
 # ==============================================================================
-# HÀM ĐIỀU PHỐI GENERATE (GRADIO DISPATCHER)
+# HÀM ĐIỀU PHỐI GENERATE (GRADIO DISPATCHER — MSR V2 + AVref + STAGE 1→2 REFINE)
 # ==============================================================================
+def _draft_checkbox_update(drafts):
+    labels = [d["label"] for d in drafts]
+    return gr.update(choices=labels, value=labels)
+
+
 def studio_generate_gradio(
     studio_mode,
     act1_path, act2_path, act3_path, act4_path, act5_path, bg_path,
+    audio_ref1_path, audio_ref2_path,
     actor_assignment_mode, manual_actors_selected,
     prompt_relay_desc, prompt_main, negative_text,
     aspect_ratio, v_length, v_fps, v_seed=0, num_segments=1, fixed_seed=True,
-    video_cfg=1.1, msr_strength=0.7, reference_frames="33", run_stage2=True, low_vram=True, use_quality_wrap=True,
+    stage_workflow_mode="⚡ Nháp Stage 1 (Lưu latent để duyệt → Refine sau)",
+    video_cfg=1.0, msr_strength=0.7, reference_frames="33", low_vram=True, use_quality_wrap=False,
     use_distilled_lora=False, distilled_lora_strength=1.0,
-    text_encoder_choice="gemma4-12b-with-proj-ltx-2.5-bf16.safetensors (BF16 Chuẩn cao cấp)",
+    text_encoder_choice="gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors (INT8 Tiết kiệm VRAM)",
     use_refine_lora=True, refine_lora_strength=0.6,
     smart_actor_filter=True,
-    auto_speech_tts=True,
+    auto_speech_tts=False,
     tts_voice="vi-VN-NamMinhNeural (Nam - Trầm ấm, điện ảnh, chiến lược)",
     tts_rate=15,
 ):
     prompts = split_prompts(prompt_main)
     if not prompts:
-        yield None, None, "⚠️ Vui lòng nhập ít nhất một dòng kịch bản / prompt!"
+        yield None, None, "⚠️ Vui lòng nhập ít nhất một dòng kịch bản / prompt!", [], gr.update(choices=[], value=[])
+        return
+
+    is_msr_mode = "MSR" in (studio_mode or "")
+    is_ingredients_mode = "Ingredients" in (studio_mode or "")
+    is_cinema_mode = not is_msr_mode and not is_ingredients_mode
+    run_stage2 = "Full 2-Stage" in (stage_workflow_mode or "")
+    save_draft_latents = is_msr_mode and (not run_stage2)
+
+    if is_ingredients_mode and not act1_path:
+        yield None, None, "⚠️ Chế độ Ingredients IC-LoRA yêu cầu nạp ảnh Reference Sheet vào ô Act 1 (Pic 1)!", [], gr.update(choices=[], value=[])
         return
 
     v_width, v_height = parse_aspect_ratio(aspect_ratio)
     safe_width, safe_height = safe_dims(v_width, v_height)
 
-    yield None, None, f"⬇️ Đang kiểm tra / nạp Text Encoder ({text_encoder_choice.split()[0]})..."
+    yield None, None, f"⬇️ Đang kiểm tra / nạp Text Encoder ({text_encoder_choice.split()[0]})...", [], gr.update()
     active_clip = ensure_text_encoder(text_encoder_choice)
 
-    if run_stage2:
-        yield None, None, "⬇️ Đang kiểm tra / nạp Spatial Upscaler x2 (ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0)..."
+    if is_msr_mode:
+        yield None, None, f"⬇️ Đang kiểm tra / nạp Licon MSR V2 LoRA ({MSR_V2_LORA_FILENAME})...", [], gr.update()
+        ensure_msr_lora_v2()
+
+    if run_stage2 and not is_ingredients_mode:
+        yield None, None, "⬇️ Đang kiểm tra / nạp Spatial Upscaler x2 (ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0)...", [], gr.update()
         ensure_spatial_upscaler()
         if use_refine_lora:
-            yield None, None, "⬇️ Đang kiểm tra / nạp Refine Details LoRA (ltx-2.5-22b-ic-lora-refine-details-1.0)..."
+            yield None, None, "⬇️ Đang kiểm tra / nạp Refine Details LoRA (ltx-2.5-22b-ic-lora-refine-details-1.0)...", [], gr.update()
             ensure_refine_details_lora()
 
     if use_distilled_lora:
-        yield None, None, "⬇️ Đang kiểm tra / tải Official Distilled LoRA 450 (ltx-2.5-22b-distilled-lora-450-bf16)..."
+        yield None, None, "⬇️ Đang kiểm tra / tải Official Distilled LoRA 450 (ltx-2.5-22b-distilled-lora-450-bf16)...", [], gr.update()
         ensure_distilled_lora()
 
-    yield None, None, "🔄 Đang kiểm tra / đánh thức ComfyUI server..."
+    yield None, None, "🔄 Đang kiểm tra / đánh thức ComfyUI server...", [], gr.update()
     try:
         ensure_server(low_vram)
     except Exception as e:
-        yield None, None, f"❌ {e}"; return
+        yield None, None, f"❌ {e}", [], gr.update()
+        return
 
     base_seed = get_seed(v_seed)
     os.makedirs(INPUT_DIR, exist_ok=True)
+    os.makedirs(DRAFTS_DIR, exist_ok=True)
 
-    def _copy_in(path, prefix):
-        if not path: return None
-        ext = os.path.splitext(path)[1].lower() or ".png"
+    def _copy_in(path, prefix, default_ext=".png"):
+        if not path:
+            return None
+        ext = os.path.splitext(path)[1].lower() or default_ext
         fname = f"{prefix}_{int(time.time())}_{random.randint(100, 999)}{ext}"
         shutil.copy(path, os.path.join(INPUT_DIR, fname))
         return fname
@@ -1504,126 +1805,197 @@ def studio_generate_gradio(
     pic4_name = _copy_in(act4_path, "act4")
     pic5_name = _copy_in(act5_path, "act5")
     bg_name   = _copy_in(bg_path,   "bg")
+    aud1_name = _copy_in(audio_ref1_path, "audref1", default_ext=".wav")
+    aud2_name = _copy_in(audio_ref2_path, "audref2", default_ext=".wav")
 
     scene_prompts = prompts if len(prompts) > 1 else [prompts[0]] * max(1, int(num_segments))
     total_scenes  = len(scene_prompts)
     total_secs    = total_scenes * int(v_length)
 
-    stage2_desc = f"Bật (x2 Spatial Upscale + Refine Details LoRA {refine_lora_strength})" if (run_stage2 and use_refine_lora) else ("Bật (x2 Spatial Upscale)" if run_stage2 else "Tắt (Stage 1 Only)")
+    if run_stage2 and not is_ingredients_mode:
+        stage_desc = f"Full 2-Stage (x2 Upscale{' + Refine Details LoRA ' + str(refine_lora_strength) if use_refine_lora else ''})"
+    elif save_draft_latents:
+        stage_desc = "Nháp Stage 1 (Lưu latent để duyệt → Refine Stage 2)"
+    else:
+        stage_desc = "Single Stage (Distilled 8 bước, CFG 1.0)"
+
+    avref_desc = ", ".join(x for x in [
+        "audio_ref1 (Pic1)" if aud1_name else "",
+        "audio_ref2 (Pic2)" if aud2_name else "",
+    ] if x) or "Tắt"
+
     yield None, None, (
         f"✅ Server sẵn sàng. Bắt đầu sản xuất {total_scenes} phân cảnh ({total_secs}s tổng).\n"
         f"🎬 Chế độ: {studio_mode}\n"
-        f"🔤 Text Encoder: {active_clip}\n"
-        f"✨ Stage 2 Refiner: {stage2_desc}\n"
-        f"⚡ Distilled LoRA: {'Bật' if use_distilled_lora else 'Tắt'}\n"
-        f"🎙️ Thuyết minh tiếng Việt (Edge-TTS): {'Bật (' + tts_voice.split()[0] + ')' if auto_speech_tts else 'Tắt'}"
-    )
+        f"⚙️ Quy trình: {stage_desc} · CFG: {video_cfg} · Prompt Enhancer: Tắt\n"
+        f"🔤 Text Encoder: {active_clip} · 🎙️ AVref: {avref_desc}\n"
+        f"🗣️ Edge-TTS Voiceover: {'Bật (' + tts_voice.split()[0] + ')' if auto_speech_tts else 'Tắt (Dùng audio native)'}"
+    ), [], gr.update(choices=[], value=[])
 
     generated_videos = []
+    draft_records = []
+
     for i, p in enumerate(scene_prompts):
         label  = f"phân cảnh {i + 1}/{total_scenes}"
         seed_i = base_seed if fixed_seed else (base_seed + i)
 
-        # 1. Trích xuất thẻ [Cast: ...] và thẻ [Scene X], bóc tách lời thoại tiếng Việt
+        # 1. Trích xuất thẻ [Cast: ...] và thẻ [Scene X], bóc tách lời thoại (nếu có khối Speech/timestamp)
         tag_active, p_after_tag = extract_cast_tag(p)
         scene_speech = extract_scene_speech(p, i + 1)
         p_clean = clean_visual_prompt_for_relay(p_after_tag)
         p_wrap  = apply_quality_wrapping(p_clean, use_wrap=bool(use_quality_wrap))
 
-        # 2. Xác định các Act tham gia vào phân cảnh này
-        if actor_assignment_mode and "Thủ công" in actor_assignment_mode:
-            active_map = {
-                "act1": any("Act 1" in s for s in (manual_actors_selected or [])),
-                "act2": any("Act 2" in s for s in (manual_actors_selected or [])),
-                "act3": any("Act 3" in s for s in (manual_actors_selected or [])),
-                "act4": any("Act 4" in s for s in (manual_actors_selected or [])),
-                "act5": any("Act 5" in s for s in (manual_actors_selected or [])),
-                "bg":   any("Background" in s for s in (manual_actors_selected or [])),
-            }
-        elif tag_active is not None:
-            # Ưu tiên cao nhất: Thẻ [Cast: ...] trực tiếp trong prompt
-            active_map = tag_active
-        elif smart_actor_filter and (pic2_name or pic3_name or pic4_name or pic5_name):
-            # Nhận diện tự động theo từ khóa kịch bản
-            active_map = detect_active_actors_for_scene(p, prompt_relay_desc or "")
-        else:
-            active_map = {"act1": True, "act2": True, "act3": True, "act4": True, "act5": True, "bg": True}
-
-        # 3. Lọc danh sách nhân vật có mặt và đã upload ảnh
-        candidate_acts = [
-            ("act1", pic1_name, "Act 1: Kuro"),
-            ("act2", pic2_name, "Act 2: Aria"),
-            ("act3", pic3_name, "Act 3: Fenris"),
-            ("act4", pic4_name, "Act 4: Balthazar"),
-            ("act5", pic5_name, "Act 5: Malakor"),
-        ]
-
-        active_present = []
-        for key, fname, act_label in candidate_acts:
-            if active_map.get(key, False) and fname:
-                active_present.append((key, fname, act_label))
-
-        if not active_present and pic1_name:
-            active_present = [("act1", pic1_name, "Act 1: Kuro")]
-
-        warning_note = ""
-        if len(active_present) > 4:
-            warning_note = " (⚠️ Cảnh có >4 nhân vật, ComfyUI MSR giới hạn tối đa 4 slot nên chỉ nạp 4 nhân vật đầu)"
-            active_present = active_present[:4]
-
-        # 4. Ánh xạ động vào 4 cổng pic1, pic2, pic3, pic4 của node ComfyUI
-        cur_pic1 = active_present[0][1] if len(active_present) > 0 else None
-        cur_pic2 = active_present[1][1] if len(active_present) > 1 else None
-        cur_pic3 = active_present[2][1] if len(active_present) > 2 else None
-        cur_pic4 = active_present[3][1] if len(active_present) > 3 else None
-        cur_bg   = bg_name if active_map.get("bg", True) else None
-
-        # 5. Chuẩn hóa mô tả nhân vật cho PromptRelayEncode (Image 1, Image 2...)
-        scene_relay_desc = format_msr_actor_descriptions_dynamic(prompt_relay_desc, active_present, cur_bg)
-
-        active_tags = [item[2] for item in active_present]
-        if cur_bg: active_tags.append("BG")
-        active_str = ", ".join(active_tags) if active_tags else "Prompt-only"
-
-        # Hiển thị thông tin lời thoại phân cảnh X lên Status Box
         speech_display = ""
-        if scene_speech["has_speech"]:
+        if auto_speech_tts and scene_speech["has_speech"]:
             s1 = f'   • [00:00-00:04] "{scene_speech["shot1_text"]}"\n' if scene_speech["shot1_text"] else ""
             s2 = f'   • [00:04-00:08] "{scene_speech["shot2_text"]}"\n' if scene_speech["shot2_text"] else ""
             speech_display = f"🎙️ Lời thoại Tiếng Việt (Phân cảnh {scene_speech['scene_idx']}):\n{s1}{s2}"
 
-        yield generated_videos, None, (
-            f"🔄 Đang thực hiện {label}... (Seed: {seed_i})\n"
-            f"👥 Nhân vật trong cảnh: [{active_str}]{warning_note}\n"
-            f"{speech_display}"
-            f"🎬 Visual Prompt: {p_clean[:120]}..."
-        )
+        draft_tag = f"shot{i + 1:02d}_{int(time.time())}_{seed_i}"
+        cur_pic1 = cur_pic2 = cur_pic3 = cur_pic4 = cur_bg = None
+        scene_relay_desc = ""
 
-        wf = build_msr_workflow(
-            prompt_relay_desc = scene_relay_desc,
-            prompt_main       = p_wrap,
-            negative_text     = negative_text or NEGATIVE_PROMPT_DEFAULT,
-            width             = safe_width,
-            height            = safe_height,
-            fps               = v_fps,
-            duration          = v_length,
-            seed              = seed_i,
-            video_cfg         = float(video_cfg or 1.1),
-            pic1_name         = cur_pic1,
-            pic2_name         = cur_pic2,
-            pic3_name         = cur_pic3,
-            pic4_name         = cur_pic4,
-            background_name   = cur_bg,
-            start_frame_name  = None,
-            msr_strength      = msr_strength,
-            reference_frames  = str(reference_frames),
-            run_stage2        = bool(run_stage2),
-            use_distilled_lora = bool(use_distilled_lora),
-            distilled_lora_strength = float(distilled_lora_strength or 1.0),
-            text_encoder_name = active_clip,
-            use_refine_lora   = bool(use_refine_lora),
-            refine_lora_strength = float(refine_lora_strength or 0.6),
-        )
+        if is_msr_mode:
+            # 2. Xác định các Act tham gia vào phân cảnh này
+            if actor_assignment_mode and "Thủ công" in actor_assignment_mode:
+                active_map = {
+                    "act1": any("Act 1" in s for s in (manual_actors_selected or [])),
+                    "act2": any("Act 2" in s for s in (manual_actors_selected or [])),
+                    "act3": any("Act 3" in s for s in (manual_actors_selected or [])),
+                    "act4": any("Act 4" in s for s in (manual_actors_selected or [])),
+                    "act5": any("Act 5" in s for s in (manual_actors_selected or [])),
+                    "bg":   any("Background" in s for s in (manual_actors_selected or [])),
+                }
+            elif tag_active is not None:
+                active_map = tag_active
+            elif smart_actor_filter and (pic2_name or pic3_name or pic4_name or pic5_name):
+                active_map = detect_active_actors_for_scene(p, prompt_relay_desc or "")
+            else:
+                active_map = {"act1": True, "act2": True, "act3": True, "act4": True, "act5": True, "bg": True}
+
+            candidate_acts = [
+                ("act1", pic1_name, "Act 1"),
+                ("act2", pic2_name, "Act 2"),
+                ("act3", pic3_name, "Act 3"),
+                ("act4", pic4_name, "Act 4"),
+                ("act5", pic5_name, "Act 5"),
+            ]
+
+            active_present = [
+                (key, fname, act_label)
+                for key, fname, act_label in candidate_acts
+                if active_map.get(key, False) and fname
+            ]
+            if not active_present and pic1_name:
+                active_present = [("act1", pic1_name, "Act 1")]
+
+            warning_note = ""
+            if len(active_present) > 4:
+                warning_note = " (⚠️ MSR giới hạn tối đa 4 slot nhân vật + 1 BG nên chỉ nạp 4 nhân vật đầu)"
+                active_present = active_present[:4]
+
+            cur_pic1 = active_present[0][1] if len(active_present) > 0 else None
+            cur_pic2 = active_present[1][1] if len(active_present) > 1 else None
+            cur_pic3 = active_present[2][1] if len(active_present) > 2 else None
+            cur_pic4 = active_present[3][1] if len(active_present) > 3 else None
+            cur_bg   = bg_name if active_map.get("bg", True) else None
+            scene_relay_desc = format_msr_actor_descriptions_dynamic(prompt_relay_desc, active_present, cur_bg)
+
+            active_tags = [item[2] for item in active_present]
+            if cur_bg:
+                active_tags.append("BG")
+            if aud1_name:
+                active_tags.append("AudioRef1")
+            if aud2_name:
+                active_tags.append("AudioRef2")
+            active_str = ", ".join(active_tags) if active_tags else "Prompt-only"
+
+            yield generated_videos, None, (
+                f"🔄 Đang thực hiện {label}... (Seed: {seed_i})\n"
+                f"👥 Ref trong cảnh: [{active_str}]{warning_note}\n"
+                f"{speech_display}"
+                f"🎬 Visual Prompt: {p_clean[:140]}..."
+            ), draft_records, _draft_checkbox_update(draft_records)
+
+            wf = build_msr_workflow(
+                prompt_relay_desc = scene_relay_desc,
+                prompt_main       = p_wrap,
+                negative_text     = negative_text or NEGATIVE_PROMPT_DEFAULT,
+                width             = safe_width,
+                height            = safe_height,
+                fps               = v_fps,
+                duration          = v_length,
+                seed              = seed_i,
+                video_cfg         = float(video_cfg if video_cfg is not None else 1.0),
+                audio_cfg         = 1.0,
+                pic1_name         = cur_pic1,
+                pic2_name         = cur_pic2,
+                pic3_name         = cur_pic3,
+                pic4_name         = cur_pic4,
+                background_name   = cur_bg,
+                audio_ref1_name   = aud1_name,
+                audio_ref2_name   = aud2_name,
+                start_frame_name  = None,
+                msr_strength      = msr_strength,
+                reference_frames  = str(reference_frames),
+                run_stage2        = bool(run_stage2),
+                save_draft_latents = bool(save_draft_latents),
+                draft_tag         = draft_tag,
+                use_distilled_lora = bool(use_distilled_lora),
+                distilled_lora_strength = float(distilled_lora_strength or 1.0),
+                text_encoder_name = active_clip,
+                use_refine_lora   = bool(use_refine_lora),
+                refine_lora_strength = float(refine_lora_strength or 0.6),
+            )
+            pref = "LTX25_MSR_DualStage" if run_stage2 else "LTX25_MSR_Stage1"
+
+        elif is_ingredients_mode:
+            yield generated_videos, None, (
+                f"🔄 [Ingredients IC-LoRA] Đang quay {label}... (Seed: {seed_i})\n"
+                f"🎬 Prompt: {p_clean[:140]}..."
+            ), draft_records, _draft_checkbox_update(draft_records)
+
+            wf = build_ingredients_workflow(
+                sheet_image_name  = pic1_name,
+                positive_prompt   = p_wrap,
+                negative_prompt   = negative_text or NEGATIVE_PROMPT_DEFAULT,
+                width             = safe_width,
+                height            = safe_height,
+                fps               = v_fps,
+                duration          = v_length,
+                seed              = seed_i,
+                video_cfg         = float(video_cfg if video_cfg is not None else 1.0),
+                use_distilled_lora = bool(use_distilled_lora),
+                distilled_lora_strength = float(distilled_lora_strength or 1.0),
+                text_encoder_name = active_clip,
+            )
+            pref = "LTX25_Ingredients"
+
+        else:
+            # Cinema T2V / I2V (nếu có nạp Act 1 thì dùng làm Start Frame I2V)
+            yield generated_videos, None, (
+                f"🔄 [Cinema {'2-Stage' if run_stage2 else 'Stage 1'}] Đang quay {label}... (Seed: {seed_i})\n"
+                f"🎬 Prompt: {p_clean[:140]}..."
+            ), draft_records, _draft_checkbox_update(draft_records)
+
+            wf = build_cinema_workflow(
+                start_frame_name  = pic1_name,
+                positive_prompt   = p_wrap,
+                negative_prompt   = negative_text or NEGATIVE_PROMPT_DEFAULT,
+                width             = safe_width,
+                height            = safe_height,
+                fps               = v_fps,
+                duration          = v_length,
+                seed              = seed_i,
+                video_cfg         = float(video_cfg if video_cfg is not None else 1.0),
+                run_stage2        = bool(run_stage2),
+                use_distilled_lora = bool(use_distilled_lora),
+                distilled_lora_strength = float(distilled_lora_strength or 1.0),
+                text_encoder_name = active_clip,
+                use_refine_lora   = bool(use_refine_lora),
+                refine_lora_strength = float(refine_lora_strength or 0.6),
+            )
+            pref = "LTX25_Cinema2Stage" if run_stage2 else "LTX25_CinemaStage1"
 
         timeout = max(600, int(v_length) * 200)
         try:
@@ -1633,23 +2005,64 @@ def studio_generate_gradio(
                         f"🔄 Đang quay {label} ({i + 1}/{total_scenes})...\n"
                         f"⏳ Tiến độ: {prog_msg}\n"
                         f"{speech_display}"
-                        f"📝 Prompt: {p[:120]}..."
-                    )
+                        f"📝 Prompt: {p_clean[:120]}..."
+                    ), draft_records, _draft_checkbox_update(draft_records)
                 else:
                     break
         except Exception as e:
-            yield generated_videos, None, f"❌ {e}"; return
+            yield generated_videos, None, f"❌ {e}", draft_records, _draft_checkbox_update(draft_records)
+            return
 
-        pref = "LTX25_MSR_DualStage" if run_stage2 else "LTX25_MSR_Stage1"
         latest = find_latest_video(preferred_prefix=pref)
         if not latest:
-            yield generated_videos, None, f"⚠️ Không tìm thấy file video đầu ra ở {label}!"; return
+            yield generated_videos, None, f"⚠️ Không tìm thấy file video đầu ra ở {label}!", draft_records, _draft_checkbox_update(draft_records)
+            return
 
         latest = trim_ref_frames(latest, target_duration_s=int(v_length), fps=v_fps)
 
-        # 6. Tự động lồng tiếng thuyết minh tiếng Việt cho phân cảnh X nếu được bật
+        # Lưu thông tin draft latent Stage 1 để có thể chọn & chạy Stage 2 Refine với CÙNG bộ ref
+        if save_draft_latents:
+            vid_lat = find_latest_latent(f"{draft_tag}_vid")
+            aud_lat = find_latest_latent(f"{draft_tag}_aud")
+            shot_label = f"Shot {i + 1} (Seed {seed_i}) — {p_clean[:45]}..."
+            rec = {
+                "label": shot_label,
+                "shot_idx": i + 1,
+                "draft_tag": draft_tag,
+                "preview_mp4": latest,
+                "vid_latent_path": vid_lat,
+                "aud_latent_path": aud_lat,
+                "prompt_relay_desc": scene_relay_desc,
+                "prompt_main": p_wrap,
+                "negative_text": negative_text or NEGATIVE_PROMPT_DEFAULT,
+                "fps": v_fps,
+                "duration": int(v_length),
+                "seed": seed_i,
+                "video_cfg": float(video_cfg if video_cfg is not None else 1.0),
+                "pic1_name": cur_pic1,
+                "pic2_name": cur_pic2,
+                "pic3_name": cur_pic3,
+                "pic4_name": cur_pic4,
+                "background_name": cur_bg,
+                "audio_ref1_name": aud1_name,
+                "audio_ref2_name": aud2_name,
+                "msr_strength": float(msr_strength),
+                "reference_frames": str(reference_frames),
+                "use_distilled_lora": bool(use_distilled_lora),
+                "distilled_lora_strength": float(distilled_lora_strength or 1.0),
+                "text_encoder_name": active_clip,
+                "scene_speech": scene_speech,
+            }
+            draft_records.append(rec)
+            try:
+                with open(os.path.join(DRAFTS_DIR, f"{draft_tag}.json"), "w", encoding="utf-8") as mf:
+                    json.dump(rec, mf, ensure_ascii=False, indent=2)
+            except Exception:
+                pass
+
+        # Tự động lồng tiếng thuyết minh tiếng Việt cho phân cảnh X nếu người dùng bật Edge-TTS
         if auto_speech_tts and scene_speech["has_speech"]:
-            yield generated_videos, None, f"🎙️ Đang tạo giọng đọc thuyết minh tiếng Việt cho {label}..."
+            yield generated_videos, None, f"🎙️ Đang tạo giọng đọc thuyết minh tiếng Việt cho {label}...", draft_records, _draft_checkbox_update(draft_records)
             clean_voice = tts_voice.split()[0].strip() if tts_voice else "vi-VN-NamMinhNeural"
             tts_file = os.path.join(OUTPUT_DIR, f"scene_{scene_speech['scene_idx']:02d}_speech.mp3")
             rate_val = int(tts_rate) if tts_rate is not None else 15
@@ -1659,18 +2072,141 @@ def studio_generate_gradio(
                 latest = mux_speech_to_video(latest, gen_audio)
 
         generated_videos.append(latest)
-        yield generated_videos, None, f"🔔 [DING] ✅ Đã hoàn tất {label}!"
+        yield generated_videos, None, f"🔔 [DING] ✅ Đã hoàn tất {label}!", draft_records, _draft_checkbox_update(draft_records)
 
+    suffix_hint = (
+        "\n👉 Kiểm tra các shot nháp ở Gallery, tick chọn những shot đạt rồi bấm '🚀 Refine các Shot đã duyệt (Stage 2)'!"
+        if save_draft_latents else ""
+    )
     if len(generated_videos) > 1:
-        yield generated_videos, None, "🔄 Đang tự động ghép nối các phân cảnh thành phim hoàn chỉnh..."
-        final_mp4 = concat_videos(generated_videos, "LTX_Studio_Movie")
-        yield generated_videos, final_mp4, f"🔔 [DING] 🎉 Xuất phim thành công ({total_scenes} cảnh, {total_secs}s)! Base Seed: {base_seed}"
+        yield generated_videos, None, "🔄 Đang tự động ghép nối các phân cảnh...", draft_records, _draft_checkbox_update(draft_records)
+        final_mp4 = concat_videos(generated_videos, "LTX_Studio_Draft" if save_draft_latents else "LTX_Studio_Movie")
+        yield generated_videos, final_mp4, f"🔔 [DING] 🎉 Hoàn tất ({total_scenes} cảnh, {total_secs}s)! Base Seed: {base_seed}{suffix_hint}", draft_records, _draft_checkbox_update(draft_records)
     else:
-        yield generated_videos, generated_videos[0], f"🔔 [DING] 🎉 Video hoàn tất ({v_length}s)! Seed: {base_seed}"
+        yield generated_videos, generated_videos[0], f"🔔 [DING] 🎉 Video hoàn tất ({v_length}s)! Seed: {base_seed}{suffix_hint}", draft_records, _draft_checkbox_update(draft_records)
+
+
+def refine_approved_shots_gradio(
+    selected_labels,
+    draft_records,
+    use_refine_lora=True,
+    refine_lora_strength=0.6,
+    low_vram=True,
+    auto_speech_tts=False,
+    tts_voice="vi-VN-NamMinhNeural (Nam - Trầm ấm, điện ảnh, chiến lược)",
+    tts_rate=15,
+):
+    """
+    Chạy Stage 2 Refine (x2 Spatial Upscale + áp lại MSR V2 Guide với CÙNG bộ ref)
+    CHỈ trên các shot nháp Stage 1 đã được người dùng duyệt.
+    """
+    if not draft_records or not selected_labels:
+        yield None, None, "⚠️ Chưa có shot Stage 1 nào được chọn để chạy Stage 2 Refine!"
+        return
+
+    approved = [d for d in draft_records if d["label"] in selected_labels]
+    if not approved:
+        yield None, None, "⚠️ Không tìm thấy bản ghi latent tương ứng với các shot đã chọn."
+        return
+
+    yield None, None, "⬇️ Đang kiểm tra Spatial Upscaler x2 & Refine Details LoRA cho Stage 2..."
+    ensure_spatial_upscaler()
+    if use_refine_lora:
+        ensure_refine_details_lora()
+
+    try:
+        ensure_server(low_vram)
+    except Exception as e:
+        yield None, None, f"❌ {e}"
+        return
+
+    os.makedirs(INPUT_DIR, exist_ok=True)
+    refined_videos = []
+    total = len(approved)
+
+    for idx, rec in enumerate(approved, 1):
+        vid_lat_path = rec.get("vid_latent_path")
+        aud_lat_path = rec.get("aud_latent_path")
+        if not vid_lat_path or not os.path.exists(vid_lat_path) or not aud_lat_path or not os.path.exists(aud_lat_path):
+            yield refined_videos, None, f"⚠️ Thiếu file .latent Stage 1 cho {rec['label']}. Hãy chạy lại Stage 1 Draft!"
+            return
+
+        # Copy .latent từ output/msr_drafts/ vào input/ để ComfyUI LoadLatent đọc được
+        vid_lat_in = f"s2_in_{rec['draft_tag']}_vid.latent"
+        aud_lat_in = f"s2_in_{rec['draft_tag']}_aud.latent"
+        shutil.copy2(vid_lat_path, os.path.join(INPUT_DIR, vid_lat_in))
+        shutil.copy2(aud_lat_path, os.path.join(INPUT_DIR, aud_lat_in))
+
+        yield refined_videos, None, (
+            f"✨ [Stage 2 Refine {idx}/{total}] Upscale latent x2 + Áp lại MSR V2 Guide với cùng bộ ref...\n"
+            f"🎯 {rec['label']}"
+        )
+
+        wf = build_msr_stage2_refine_workflow(
+            vid_latent_filename     = vid_lat_in,
+            aud_latent_filename     = aud_lat_in,
+            prompt_relay_desc       = rec["prompt_relay_desc"],
+            prompt_main             = rec["prompt_main"],
+            negative_text           = rec["negative_text"],
+            fps                     = rec["fps"],
+            seed                    = rec["seed"],
+            video_cfg               = rec["video_cfg"],
+            audio_cfg               = 1.0,
+            pic1_name               = rec["pic1_name"],
+            pic2_name               = rec["pic2_name"],
+            pic3_name               = rec["pic3_name"],
+            pic4_name               = rec["pic4_name"],
+            background_name         = rec["background_name"],
+            audio_ref1_name         = rec.get("audio_ref1_name"),
+            audio_ref2_name         = rec.get("audio_ref2_name"),
+            msr_strength            = rec["msr_strength"],
+            reference_frames        = rec["reference_frames"],
+            use_distilled_lora      = rec["use_distilled_lora"],
+            distilled_lora_strength = rec["distilled_lora_strength"],
+            text_encoder_name       = rec["text_encoder_name"],
+            use_refine_lora         = bool(use_refine_lora),
+            refine_lora_strength    = float(refine_lora_strength or 0.6),
+        )
+
+        timeout = max(600, int(rec["duration"]) * 200)
+        try:
+            for is_done, _, prog_msg in submit_and_wait_gen(wf, scene_label=f"Stage2 {idx}/{total}", max_wait_seconds=timeout):
+                if not is_done:
+                    yield refined_videos, None, f"✨ [Stage 2 Refine {idx}/{total}] ⏳ {prog_msg}\n🎯 {rec['label']}"
+                else:
+                    break
+        except Exception as e:
+            yield refined_videos, None, f"❌ {e}"
+            return
+
+        latest = find_latest_video(preferred_prefix="LTX25_MSR_Stage2_Refine")
+        if not latest:
+            yield refined_videos, None, f"⚠️ Không tìm thấy video Stage 2 ở shot {idx}/{total}!"
+            return
+
+        latest = trim_ref_frames(latest, target_duration_s=int(rec["duration"]), fps=rec["fps"])
+        scene_speech = rec.get("scene_speech") or {}
+        if auto_speech_tts and scene_speech.get("has_speech"):
+            clean_voice = tts_voice.split()[0].strip() if tts_voice else "vi-VN-NamMinhNeural"
+            tts_file = os.path.join(OUTPUT_DIR, f"scene_{scene_speech.get('scene_idx', idx):02d}_speech_s2.mp3")
+            rate_val = int(tts_rate) if tts_rate is not None else 15
+            rate_str = f"+{rate_val}%" if rate_val >= 0 else f"{rate_val}%"
+            gen_audio = generate_speech_audio_edge_tts(scene_speech["full_speech"], voice=clean_voice, rate=rate_str, out_path=tts_file)
+            if gen_audio:
+                latest = mux_speech_to_video(latest, gen_audio)
+
+        refined_videos.append(latest)
+        yield refined_videos, None, f"🔔 [DING] ✅ Hoàn tất Stage 2 Refine ({idx}/{total})!"
+
+    if len(refined_videos) > 1:
+        final_mp4 = concat_videos(refined_videos, "LTX_Studio_Refined_Master")
+        yield refined_videos, final_mp4, f"🔔 [DING] 🎉 Đã xuất phim Master Stage 2 ({total} shot đã duyệt)!"
+    else:
+        yield refined_videos, refined_videos[0], "🔔 [DING] 🎉 Đã hoàn tất Stage 2 Refine cho shot đã duyệt!"
 
 
 # ==============================================================================
-# GRADIO INTERFACE (LIVE DEPLOYMENT CHUẨN MINIMAX STYLE)
+# GRADIO INTERFACE (GRADIO 6.0+ COMPATIBLE — THEME/CSS/JS TRONG LAUNCH())
 # ==============================================================================
 custom_css = """
 .gradio-container { max-width: 1560px !important; margin: 0 auto !important; font-family: 'Inter', sans-serif !important; }
@@ -1706,11 +2242,13 @@ function(){
 }
 """
 
-with gr.Blocks(theme=gr.themes.Soft(primary_hue="violet", secondary_hue="purple", neutral_hue="slate"), css=custom_css, js=notification_js, title="LTX-2.5 Cinema Studio") as demo:
+with gr.Blocks(title="LTX-2.5 MSR V2 Studio") as demo:
+    draft_state = gr.State([])
+
     with gr.Row(elem_id="ltx-header"):
         gr.Markdown(
-            "# 🎬 LTX-2.5 MSR Studio — 5 Act & 1 Bối Cảnh Multi-Subject Cinema\n"
-            "Sản xuất phim AI chuẩn điện ảnh: **Stage 2 (x2 Spatial Upscale + Refiner)** · **Refine Details LoRA 1.0** · **Gemma 4 12B BF16** · **Dynamic 5 Act + 1 Background MSR**."
+            "# 🎬 LTX-2.5 MSR V2 Studio — Distilled int8 + Licon MSR V2 (+ AVref)\n"
+            "Lịch cố định **8 bước · CFG 1.0 · Tắt Prompt Enhancer** · Quy trình **Nháp Stage 1 (lưu latent) → Duyệt shot → Stage 2 Refine với cùng bộ ref**."
         )
 
     with gr.Row():
@@ -1718,29 +2256,38 @@ with gr.Blocks(theme=gr.themes.Soft(primary_hue="violet", secondary_hue="purple"
         with gr.Column(scale=6):
             mode_select = gr.Dropdown(
                 choices=[
-                    "🎭 MSR Multi-Subject Reference (5 Act + 1 BG Dynamic)",
-                    "🎥 Cinema Two-Stage (Không dùng ảnh ref)",
+                    "🎭 MSR V2 Multi-Subject Reference (5 Act + 1 BG + AVref)",
+                    "🎥 Cinema Two-Stage (T2V / I2V không dùng MSR ref)",
+                    "🧪 Ingredients IC-LoRA (Reference Sheet từ Act 1)",
                 ],
-                value="🎭 MSR Multi-Subject Reference (5 Act + 1 BG Dynamic)",
+                value="🎭 MSR V2 Multi-Subject Reference (5 Act + 1 BG + AVref)",
                 label="🎬 Chế độ Pipeline (Workflow Mode)",
                 interactive=True
             )
 
             # KHỐI 5 ACT & 1 BACKGROUND
             with gr.Group() as msr_img_group:
-                gr.Markdown("#### 👥 5 Act Nhân vật & 1 Bối cảnh (MSR Reference Slots)")
+                gr.Markdown("#### 👥 5 Act Nhân vật & 1 Bối cảnh (MSR V2 Reference Slots)")
                 with gr.Row():
-                    act1_in = gr.Image(label="🎭 Act 1: Mèo Kuro / Lạc Phong (Pic 1 - Bắt buộc)", type="filepath")
-                    act2_in = gr.Image(label="🎭 Act 2: Cáo Aria (Pic 2 - Tuỳ chọn)", type="filepath")
-                    act3_in = gr.Image(label="🎭 Act 3: Sói Fenris (Pic 3 - Tuỳ chọn)", type="filepath")
+                    act1_in = gr.Image(label="🎭 Act 1 (Pic 1 - Bắt buộc / Start Frame / Sheet)", type="filepath")
+                    act2_in = gr.Image(label="🎭 Act 2 (Pic 2 - Tuỳ chọn)", type="filepath")
+                    act3_in = gr.Image(label="🎭 Act 3 (Pic 3 - Tuỳ chọn)", type="filepath")
                 with gr.Row():
-                    act4_in = gr.Image(label="🎭 Act 4: Sư tử Balthazar (Pic 4 - Tuỳ chọn)", type="filepath")
-                    act5_in = gr.Image(label="🎭 Act 5: Quạ Malakor (Pic 5 - Tuỳ chọn)", type="filepath")
+                    act4_in = gr.Image(label="🎭 Act 4 (Pic 4 - Tuỳ chọn)", type="filepath")
+                    act5_in = gr.Image(label="🎭 Act 5 (Pic 5 - Tuỳ chọn)", type="filepath")
                     bg_in   = gr.Image(label="🏞️ Background: Bối cảnh không gian (Tuỳ chọn)", type="filepath")
 
+            with gr.Accordion("🎙️ Audio Reference — MSR V2 AVref (Tuỳ chọn: Khóa giọng nói Pic 1 & Pic 2)", open=False):
+                gr.Markdown(
+                    "Ghép trực tiếp mẫu giọng vào `audio_ref1` (khớp `Pic 1`) và `audio_ref2` (khớp `Pic 2`) "
+                    "qua `LTXVAudioVAEEncode`. Mẹo V2: mẫu giọng nên có nhẹ nền môi trường nếu muốn giữ ambient sound."
+                )
+                with gr.Row():
+                    audio_ref1_in = gr.Audio(label="🔊 Audio Ref 1 (Ghép với Pic 1)", type="filepath")
+                    audio_ref2_in = gr.Audio(label="🔊 Audio Ref 2 (Ghép với Pic 2)", type="filepath")
+
             # KHỐI ĐIỀU KHIỂN CHỈ ĐỊNH NHÂN VẬT CHO PHÂN CẢNH
-            with gr.Group():
-                gr.Markdown("#### 🎯 Chỉ định Nhân vật cho Phân cảnh (Scene Actor Assignment)")
+            with gr.Accordion("🎯 Chỉ định Nhân vật cho Phân cảnh (Scene Actor Assignment)", open=False):
                 actor_assignment_mode_in = gr.Radio(
                     choices=[
                         "🎯 Tự động theo Kịch bản & Thẻ [Cast: 1, 3, 5] (Khuyên dùng khi chạy nhiều cảnh)",
@@ -1762,47 +2309,95 @@ with gr.Blocks(theme=gr.themes.Soft(primary_hue="violet", secondary_hue="purple"
                     label="☑️ Chọn nhân vật tham gia (Chỉ có tác dụng khi chọn 'Thủ công cố định')",
                 )
 
-            # KHỐI PROMPT
+            # KHỐI PROMPT (CHUẨN LTX-2.5 PROMPT GUIDE + LICON MSR V2)
             with gr.Group():
                 prompt_relay_in = gr.Textbox(
-                    label="📋 Mô tả từng Act & Bối cảnh (Mỗi mô tả cách nhau bằng 1 dòng trống \\n\\n)",
-                    lines=6,
+                    label="📋 Mô tả ngắn gọn từng Slot Ref (Giữ ngắn để ảnh ref lo chi tiết, tránh lỗi nhân bản twin)",
+                    lines=4,
                     placeholder=(
-                        "Mô tả cho Act 1:\nImage 1 (Nạp vào Pic 1 - Mèo Kuro): Mèo đen Kuro mắt hổ phách phát sáng, thuần thúy động vật 4 chân...\n\n"
-                        "Mô tả cho Act 2:\nImage 2 (Nạp vào Pic 2 - Cáo Aria): Công chúa Cáo tuyết chín đuôi Aria lông trắng muốt, mắt ngọc bích...\n\n"
-                        "Mô tả cho Act 3:\nImage 3 (Nạp vào Pic 3 - Sói Fenris): Đại tướng cự lang Fenris khổng lồ, giáp sắt phù văn phong băng...\n\n"
-                        "Mô tả cho Act 4:\nImage 4 (Nạp vào Pic 4 - Sư tử Balthazar): Đại nguyên soái sư tử Balthazar chân cơ giới ma đạo đồng thau...\n\n"
-                        "Mô tả cho Act 5:\nImage 5 (Nạp vào Pic 5 - Quạ Malakor): Đại pháp sư Hắc Quạ Malakor khổng lồ, cánh đen rách bám bùa máu, móng quắp pháp trượng...\n\n"
-                        "Mô tả cho Background:\nBackground: Thánh địa cổ thụ Sylvanheim rừng ma thuật..."
+                        "Image 1: Protagonist character from Pic 1.\n\n"
+                        "Image 2: Companion character from Pic 2.\n\n"
+                        "Background: Quiet studio room from Background image."
                     )
                 )
                 scene_counter = gr.Markdown("🔹 **Số phân cảnh:** 0", elem_classes="scene-counter")
                 prompt_main_in = gr.Textbox(
-                    label="📝 Kịch bản phân cảnh (Mỗi đoạn cách nhau 1 dòng trống là 1 phân cảnh)",
+                    label="📝 Kịch bản phân cảnh (1 đoạn văn hiện tại liền mạch / cảnh, cách nhau 1 dòng trống)",
                     lines=6,
                     placeholder=(
-                        "Dán toàn bộ kịch bản các phân cảnh vào đây.\n"
-                        "Hệ thống sẽ tự động làm sạch Audio/Voiceover, chia nhịp cú máy (0s-4s | 4s-8s), và tự động nạp đúng Act xuất hiện trong từng cảnh.\n"
-                        "💡 Mẹo chỉ định phân cảnh & lời thoại:\n"
-                        "  • Đặt thẻ ở đầu cảnh: [Scene 1 | Cast: Act 1] hoặc [Scene 4 | Cast: Act 1, Act 2]\n"
-                        "  • Nhúng câu thoại tiếng Việt vào diễn xuất trong ngoặc kép: he mutters: \"...\" để AI sinh khẩu hình\n"
-                        "  • Kèm khối Speech: Speech (Vietnamese male voice): [00:00-00:04] \"...\" [00:04-00:08] \"...\" để tự động lồng tiếng!"
+                        "Chuẩn LTX-2.5 Prompt Guide + MSR V2:\n"
+                        "• Viết 1 đoạn văn liền mạch thì hiện tại (4-8 câu): Framing → Bối cảnh/ánh sáng → Hành động theo trình tự → Biểu cảm vật lý → Chuyển động camera → Âm thanh/thoại trong \"...\".\n"
+                        "• Lặp rõ chủ ngữ (Image 1 / Figure 1) ở mỗi mệnh đề hành động để tránh AI sinh nhân vật phụ thừa.\n"
+                        "• Tránh danh sách tag phẩy kiểu '4k, masterpiece'."
                     )
                 )
                 neg_prompt_in = gr.Textbox(
-                    label="🚫 Negative Prompt",
+                    label="🚫 Negative Prompt (Chỉ có tác dụng khi CFG > 1.0)",
                     lines=2,
                     value=NEGATIVE_PROMPT_DEFAULT
                 )
 
-            # KHỐI LỒNG TIẾNG & THUYẾT MINH TIẾNG VIỆT (AI SPEECH & EDGE-TTS SYNCHRONIZATION)
+            # KHỐI QUY TRÌNH STAGE 1 DRAFT -> STAGE 2 REFINE
             with gr.Group():
-                gr.Markdown("#### 🎙️ Lồng tiếng & Thuyết minh Tiếng Việt (AI Voiceover Synchronization)")
+                gr.Markdown("#### 🚀 Quy trình Render Distilled int8 (8 bước · CFG 1.0 · Không dùng Prompt Enhancer)")
+                stage_workflow_mode_in = gr.Radio(
+                    choices=[
+                        "⚡ Nháp Stage 1 (Lưu latent để duyệt → Refine sau)",
+                        "🎬 Full 2-Stage (Stage 1 + Stage 2 liền mạch)",
+                    ],
+                    value="⚡ Nháp Stage 1 (Lưu latent để duyệt → Refine sau)",
+                    label="Chế độ Stage 1 / Stage 2",
+                    info="Khuyên dùng: Nháp bằng Stage 1 để chọn shot đẹp nhanh, sau đó Refine Stage 2 trên các shot đã duyệt."
+                )
+                with gr.Row():
+                    aspect_in = gr.Dropdown(
+                        choices=[
+                            "16:9 (1280x720) · HD 720p Ngang ⭐",
+                            "9:16 (720x1280) · HD 720p Dọc",
+                            "1:1 (720x720) · HD Vuông",
+                            "16:9 (832x480) · Nháp siêu nhanh / Nhẹ VRAM",
+                            "16:9 (1536x864) · 1.5K Cinema (Cần GPU L4/A100)"
+                        ],
+                        value="16:9 (1280x720) · HD 720p Ngang ⭐",
+                        label="Tỷ lệ khung hình (Chỉnh tốc độ qua độ phân giải)"
+                    )
+                    duration_in = gr.Slider(minimum=3, maximum=15, value=5, step=1, label="Thời lượng/cảnh (giây — tự khớp lưới 8k+1)")
+                    fps_in      = gr.Slider(minimum=24, maximum=30, value=24, step=6, label="FPS (24fps chuẩn)")
+
+                with gr.Row():
+                    seed_in     = gr.Number(value=0, label="Seed (0 cố định, -1 ngẫu nhiên)", precision=0)
+                    segments_in = gr.Slider(minimum=1, maximum=10, value=1, step=1, label="Số phân cảnh lặp (1 prompt)")
+                    fixed_seed_in = gr.Checkbox(label="Cố định Seed mọi cảnh", value=False)
+
+            # KHỐI CẤU HÌNH STAGE 2 & TEXT ENCODER
+            with gr.Group():
+                gr.Markdown("#### ✨ Cấu hình Stage 2 Refiner & Text Encoder")
+                with gr.Row():
+                    text_encoder_in = gr.Dropdown(
+                        choices=[
+                            "gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors (INT8 Tiết kiệm VRAM)",
+                            "gemma4-12b-with-proj-ltx-2.5-bf16.safetensors (BF16 Chuẩn cao cấp)",
+                        ],
+                        value="gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors (INT8 Tiết kiệm VRAM)",
+                        label="🔤 Text Encoder (Gemma 4 12B — Prompt Enhancer luôn TẮT)",
+                        info="INT8 (~12GB) nhẹ VRAM cho T4/L4 | BF16 (~24GB) cho A100/GPU lớn."
+                    )
+                    refine_lora_in = gr.Checkbox(
+                        label="✨ Refine Details LoRA ở Stage 2",
+                        value=True,
+                        info="ltx-2.5-22b-ic-lora-refine-details-1.0"
+                    )
+                    refine_lora_str_in = gr.Slider(
+                        minimum=0.1, maximum=1.0, value=0.6, step=0.05,
+                        label="Độ mạnh Refine LoRA"
+                    )
+
+            with gr.Accordion("🎙️ Lồng tiếng Edge-TTS Tiếng Việt (Tuỳ chọn ghi đè hậu kỳ)", open=False):
                 with gr.Row():
                     auto_speech_tts_in = gr.Checkbox(
-                        label="🎙️ Tự động nhận diện & Lồng tiếng Speech Tiếng Việt cho từng phân cảnh (Edge-TTS)",
-                        value=True,
-                        info="Trích xuất trực tiếp câu thoại tiếng Việt của phân cảnh X từ prompt và tự động hòa trộn vào video."
+                        label="🎙️ Tự động lồng tiếng Speech Tiếng Việt (Edge-TTS)",
+                        value=False,
+                        info="Tắt mặc định để giữ trọn vẹn audio/thoại native của LTX-2.5 + AVref."
                     )
                     tts_voice_in = gr.Dropdown(
                         choices=[
@@ -1810,92 +2405,51 @@ with gr.Blocks(theme=gr.themes.Soft(primary_hue="violet", secondary_hue="purple"
                             "vi-VN-HoaiMyNeural (Nữ - Truyền cảm, hào sảng, sử thi)",
                         ],
                         value="vi-VN-NamMinhNeural (Nam - Trầm ấm, điện ảnh, chiến lược)",
-                        label="Chất giọng thuyết minh"
+                        label="Chất giọng Edge-TTS"
                     )
                     tts_rate_in = gr.Slider(minimum=-20, maximum=50, value=15, step=5, label="Tốc độ đọc (+% rate)")
 
-            # THÔNG SỐ QUAY PHIM
-            with gr.Row():
-                aspect_in = gr.Dropdown(
-                    choices=[
-                        "16:9 (1280x720) · HD 720p Ngang",
-                        "9:16 (720x1280) · HD 720p Dọc",
-                        "1:1 (720x720) · HD Vuông",
-                        "16:9 (832x480) · Nhẹ / Tiết kiệm VRAM",
-                        "16:9 (1536x864) · 1.5K Cinema (Cần GPU L4/A100)"
-                    ],
-                    value="16:9 (1280x720) · HD 720p Ngang",
-                    label="Tỷ lệ khung hình"
-                )
-                duration_in = gr.Slider(minimum=3, maximum=15, value=8, step=1, label="Thời lượng mỗi cảnh (giây)")
-                fps_in      = gr.Slider(minimum=24, maximum=30, value=24, step=6, label="Tốc độ khung hình (24fps chuẩn điện ảnh)")
-
-            with gr.Row():
-                seed_in     = gr.Number(value=0, label="Seed (Mặc định: 0, -1 để ngẫu nhiên)", precision=0)
-                segments_in = gr.Slider(minimum=1, maximum=10, value=1, step=1, label="Số phân cảnh lặp (nếu chỉ 1 prompt)")
-                fixed_seed_in = gr.Checkbox(label="Cố định Seed cho mọi cảnh", value=True)
-
-            # KHỐI CẤU HÌNH ĐIỆN ẢNH CAO CẤP (STAGE 2 REFINER + REFINE DETAILS LORA + GEMMA BF16)
-            with gr.Group():
-                gr.Markdown("#### ✨ Cấu hình Siêu Nét & Điện Ảnh (Stage 2 Refiner & Gemma BF16)")
-                with gr.Row():
-                    stage2_in = gr.Checkbox(
-                        label="🚀 Chạy Stage 2 (x2 Spatial Upscale + Refiner)",
-                        value=True,
-                        info="Tự động nhân đôi độ phân giải không gian và tinh chỉnh nét từng khung hình."
-                    )
-                    refine_lora_in = gr.Checkbox(
-                        label="✨ Dùng Refine Details LoRA ở Stage 2 (ltx-2.5-22b-ic-lora-refine-details-1.0)",
-                        value=True,
-                        info="LoRA chính thức tinh chỉnh siêu nét chi tiết da mặt, sợi tóc/lông, texture cho Stage 2 Refiner."
-                    )
-                with gr.Row():
-                    text_encoder_in = gr.Dropdown(
-                        choices=[
-                            "gemma4-12b-with-proj-ltx-2.5-bf16.safetensors (BF16 Chuẩn cao cấp)",
-                            "gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors (INT8 Tiết kiệm VRAM)",
-                        ],
-                        value="gemma4-12b-with-proj-ltx-2.5-bf16.safetensors (BF16 Chuẩn cao cấp)",
-                        label="🔤 Text Encoder (Gemma 4 12B with Projection)",
-                        info="BF16: Khả năng diễn giải prompt và chi tiết tối đa | INT8: Tiết kiệm ~12GB VRAM/RAM cho GPU ≤16GB"
-                    )
-                    refine_lora_str_in = gr.Slider(
-                        minimum=0.1, maximum=1.0, value=0.6, step=0.05,
-                        label="Độ mạnh Refine Details LoRA (Khuyên dùng 0.5 - 0.6)"
-                    )
-
             with gr.Accordion("⚙️ Tùy chỉnh nâng cao & Bộ nhớ", open=False):
-                cfg_in = gr.Slider(minimum=1.0, maximum=3.0, value=1.1, step=0.1, label="Video CFG Scale", info="Khuyên dùng 1.0 - 1.2 cho model Distilled để tránh cháy sáng / bóng dầu")
-                msr_str_in = gr.Slider(minimum=0.1, maximum=1.0, value=0.7, step=0.05, label="MSR Reference Strength")
-                ref_frames_in = gr.Dropdown(choices=["17", "33", "49"], value="33", label="Số Frame tham chiếu MSR")
-                lowvram_in = gr.Checkbox(label="Low VRAM Mode (Bật khi dùng GPU ≤16GB)", value=True)
-                wrap_in    = gr.Checkbox(label="Tự động thêm tiền tố/hậu tố chất lượng điện ảnh (Matte Film Look)", value=True)
+                with gr.Row():
+                    cfg_in = gr.Slider(minimum=1.0, maximum=3.0, value=1.0, step=0.1, label="Video CFG Scale", info="Distilled int8 cố định chuẩn CFG = 1.0")
+                    msr_str_in = gr.Slider(minimum=0.1, maximum=1.0, value=0.7, step=0.05, label="MSR Reference Strength")
+                    ref_frames_in = gr.Dropdown(choices=["25", "33"], value="33", label="MSR V2 Reference Frames (25 / 33)")
+                with gr.Row():
+                    lowvram_in = gr.Checkbox(label="Low VRAM Mode (--lowvram --cache-none)", value=True)
+                    wrap_in    = gr.Checkbox(label="Bọc câu mô tả Cinema 35mm (Khuyên TẮT khi viết prompt chuẩn LTX-2.5)", value=False)
                 with gr.Row():
                     distilled_lora_in = gr.Checkbox(
-                        label="⚡ Dùng Official Distilled LoRA 450 (ltx-2.5-22b-distilled-lora-450-bf16)",
+                        label="⚡ Dùng Official Distilled LoRA 450 (Chỉ bật khi dùng base dev model, TẮT với distilled int8)",
                         value=False,
-                        info="LoRA gia tốc chính thức từ Lightricks (450 steps). Tự động tải nếu chưa có."
                     )
                     distilled_lora_str_in = gr.Slider(
                         minimum=0.1, maximum=1.0, value=1.0, step=0.05,
-                        label="Độ mạnh Distilled LoRA (Strength)"
+                        label="Độ mạnh Distilled LoRA"
                     )
-                with gr.Row():
-                    smart_filter_in = gr.Checkbox(
-                        label="🎯 Tự động phân bổ Act theo phân cảnh (Smart Scene Actor Mapping)",
-                        value=True,
-                        info="Tự động chỉ nạp ảnh của nhân vật xuất hiện trong cảnh, ngăn ngừa các nhân vật khác bị ép vào sai cảnh."
-                    )
+                smart_filter_in = gr.Checkbox(
+                    label="🎯 Tự động phân bổ Act theo phân cảnh (Smart Scene Actor Mapping)",
+                    value=True,
+                )
 
             with gr.Row():
-                generate_btn = gr.Button("🎬 Bắt đầu sản xuất phim", variant="primary", scale=3, size="lg")
+                generate_btn = gr.Button("🎬 Bắt đầu Render (Stage 1 / Full)", variant="primary", scale=3, size="lg")
                 clr_btn = gr.Button("🗑️ Xóa & Dọn VRAM", scale=1)
 
-        # --- CỘT HIỂN THỊ KẾT QUẢ BÊN PHẢI ---
+        # --- CỘT HIỂN THỊ KẾT QUẢ & DUYỆT STAGE 2 BÊN PHẢI ---
         with gr.Column(scale=5):
             status_box = gr.Textbox(label="📊 Tiến độ sản xuất", lines=5, interactive=False, elem_classes=["status-box"])
-            final_video_out = gr.Video(label="🎥 Phim thành phẩm (Full Hoàn thiện)", interactive=False)
-            gallery_out = gr.Gallery(label="🎞️ Các phân cảnh riêng lẻ", columns=2, height="auto")
+            final_video_out = gr.Video(label="🎥 Video Thành Phẩm", interactive=False)
+            gallery_out = gr.Gallery(label="🎞️ Các phân cảnh riêng lẻ (Draft / Refined)", columns=2, height="auto")
+
+            with gr.Group():
+                gr.Markdown("#### ✨ Bước 2: Duyệt Shot Stage 1 → Refine Stage 2 (Upscale latent x2 + cùng bộ Ref)")
+                approved_shots_in = gr.CheckboxGroup(
+                    choices=[],
+                    value=[],
+                    label="☑️ Chọn các shot nháp Stage 1 đã đạt để Refine lên Stage 2",
+                )
+                refine_btn = gr.Button("🚀 Refine các Shot đã duyệt (Stage 2)", variant="secondary", size="lg")
+
             with gr.Accordion("📜 Server Logs & Quản lý", open=False):
                 log_box = gr.Textbox(label="ComfyUI Log", lines=12, interactive=False)
                 refresh_log_btn = gr.Button("🔄 Cập nhật log", size="sm")
@@ -1906,20 +2460,38 @@ with gr.Blocks(theme=gr.themes.Soft(primary_hue="violet", secondary_hue="purple"
         return f"🔹 **Số phân cảnh:** {len(split_prompts(txt))}"
     prompt_main_in.change(_update_scene_count, inputs=prompt_main_in, outputs=scene_counter)
 
-    # Sự kiện tạo video
+    # Sự kiện tạo video (Stage 1 Draft hoặc Full 2-Stage)
     generate_btn.click(
         studio_generate_gradio,
         inputs=[
             mode_select,
             act1_in, act2_in, act3_in, act4_in, act5_in, bg_in,
+            audio_ref1_in, audio_ref2_in,
             actor_assignment_mode_in, manual_actors_in,
             prompt_relay_in, prompt_main_in, neg_prompt_in,
             aspect_in, duration_in, fps_in, seed_in, segments_in, fixed_seed_in,
-            cfg_in, msr_str_in, ref_frames_in, stage2_in, lowvram_in, wrap_in,
+            stage_workflow_mode_in,
+            cfg_in, msr_str_in, ref_frames_in, lowvram_in, wrap_in,
             distilled_lora_in, distilled_lora_str_in,
             text_encoder_in,
             refine_lora_in, refine_lora_str_in,
             smart_filter_in,
+            auto_speech_tts_in,
+            tts_voice_in,
+            tts_rate_in,
+        ],
+        outputs=[gallery_out, final_video_out, status_box, draft_state, approved_shots_in]
+    )
+
+    # Sự kiện Refine Stage 2 cho các shot đã duyệt
+    refine_btn.click(
+        refine_approved_shots_gradio,
+        inputs=[
+            approved_shots_in,
+            draft_state,
+            refine_lora_in,
+            refine_lora_str_in,
+            lowvram_in,
             auto_speech_tts_in,
             tts_voice_in,
             tts_rate_in,
@@ -1930,8 +2502,8 @@ with gr.Blocks(theme=gr.themes.Soft(primary_hue="violet", secondary_hue="purple"
     # Sự kiện Clear
     def on_clear():
         free_comfyui_memory()
-        return None, None, "🟢 Đã dọn dẹp hàng đợi và giải phóng GPU VRAM!", "🔹 **Số phân cảnh:** 0"
-    clr_btn.click(fn=on_clear, outputs=[gallery_out, final_video_out, status_box, scene_counter])
+        return None, None, "🟢 Đã dọn dẹp hàng đợi và giải phóng GPU VRAM!", "🔹 **Số phân cảnh:** 0", [], gr.update(choices=[], value=[])
+    clr_btn.click(fn=on_clear, outputs=[gallery_out, final_video_out, status_box, scene_counter, draft_state, approved_shots_in])
 
 # ==============================================================================
 # KHỞI CHẠY LIVE (TỰ ĐỘNG KẾT NỐI VÀ MỞ LINK GRADIO.LIVE)
@@ -1945,7 +2517,7 @@ if __name__ == "__main__":
         except Exception:
             pass
 
-    print("🔄 Khởi động ComfyUI server (LTX-2.5 Cinema Studio)...")
+    print("🔄 Khởi động ComfyUI server (LTX-2.5 MSR V2 Studio)...")
     try:
         ensure_server(low_vram=True)
         print("🟢 ComfyUI server sẵn sàng!")

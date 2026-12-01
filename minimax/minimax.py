@@ -1,5 +1,5 @@
-#@title 🎬 Cell 2: MiniMax H3 — Gradio Live UI (MSR & I2V Auto-Chaining) — UPGRADED
-import glob, json, os, random, re, shutil, socket, subprocess, time, urllib.request
+#@title 🎬 Cell 2: MiniMax H3 Studio — R2V (MSR) & I2V Native ComfyUI — UPGRADED
+import base64, glob, json, mimetypes, os, random, re, shutil, socket, subprocess, time, urllib.request
 import cv2
 import gradio as gr
 
@@ -18,12 +18,14 @@ def is_server_running(port=8188):
         req = urllib.request.Request(f"http://127.0.0.1:{port}/system_stats")
         with urllib.request.urlopen(req, timeout=1.5) as resp:
             return resp.status == 200
-    except Exception: return False
+    except Exception:
+        pass
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
             s.settimeout(1.0)
             return s.connect_ex(("127.0.0.1", port)) == 0
-    except Exception: return False
+    except Exception:
+        return False
 
 def _get_custom_nodes_mtime():
     cn_dir = os.path.join(COMFYUI_DIR, "custom_nodes")
@@ -126,14 +128,177 @@ def parse_resolution(ratio_str):
     if "1056x1056" in ratio_str: return 1056, 1056
     return 864, 480
 
-def duration_to_length(duration_s, fps):
-    raw = int(round(float(duration_s) * float(fps)))
-    n = max(1, round((raw - 1) / 4))
-    return 4 * n + 1
+def duration_to_length(duration_s, fps=24):
+    """
+    Chuẩn lưới frame chính thức của MiniMax H3 (workflow/minimax/workflow.json): 17k + 5.
+    Ví dụ @ 24fps: 5s -> 124 frames, 8s -> 192 frames, 10s -> 243 frames.
+    """
+    raw = max(5, int(round(float(duration_s) * float(fps))))
+    return raw + (5 - (raw % 17)) % 17
+
+
+def ensure_minimax_checkpoint(unet_name):
+    """Tự động tải checkpoint MiniMax H3 (int8_convrot hoặc w6a8) nếu người dùng chọn bản chưa tải ở Cell 1."""
+    dest = os.path.join(COMFYUI_DIR, "models", "diffusion_models", unet_name)
+    if os.path.exists(dest) and os.path.getsize(dest) > 1024 * 1024 * 50:
+        return True
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    url = f"https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/diffusion_models/{unet_name}"
+    has_aria2 = os.system("which aria2c > /dev/null 2>&1") == 0
+    cmd = (
+        f'aria2c -c -x 16 -s 16 -k 1M -d "{os.path.dirname(dest)}" -o "{unet_name}" "{url}"'
+        if has_aria2 else f'wget -q --show-progress -c "{url}" -O "{dest}"'
+    )
+    os.system(cmd)
+    return os.path.exists(dest) and os.path.getsize(dest) > 1024 * 1024 * 50
+
+
+# ==========================================================================
+# OFFICIAL R2V 6-SECTION TEMPLATE & H3-CONTEXT-IR API HELPER
+# ==========================================================================
+R2V_PROMPT_TEMPLATE_6_SECTIONS = """subject_definitions:
+<Subject 1> is the main character in <Picture 1>, preserving their exact facial features, hair, and outfit.
+<Subject 2> is the secondary character or setting in <Picture 2>.
+
+summary:
+A cinematic continuous shot following <Subject 1> inside the scene with synchronized natural speech and environmental acoustics.
+
+retention_analysis:
+<Subject 1> (appears in [Shot 1], [Shot 2]): fully_preserved - exact face, hairstyle, build, and wardrobe from <Picture 1> are strictly maintained.
+<Subject 2> (appears in [Shot 1], [Shot 2]): fully_preserved - lighting, layout, and key details from <Picture 2> are retained.
+
+shot_descriptions:
+[0s-4s] [Shot 1] Medium shot. <Subject 1> stands in the scene, turns calmly toward the camera, and speaks clearly: <d>Write your exact dialogue inside d tags here.</d> Subtle handheld micro-movement, warm natural key light.
+[4s-8s] [Shot 2] Slow push-in close-up on <Subject 1> reacting naturally as the environment shifts gently around them.
+
+overall_soundscape:
+Soft room tone, subtle clothing rustle, natural breath and ambient environmental acoustics matching the scene.
+
+non_diegetic_music:
+Minimal subtle cinematic underscore that stays low beneath the spoken dialogue."""
+
+
+def _encode_image_data_uri(img_path):
+    mime, _ = mimetypes.guess_type(img_path)
+    mime = mime or "image/jpeg"
+    with open(img_path, "rb") as f:
+        b64 = base64.b64encode(f.read()).decode("ascii")
+    return f"data:{mime};base64,{b64}"
+
+
+def enrich_prompt_via_context_ir(raw_prompt, api_key, op_mode, duration_s, aspect_ratio, pic1, pic2, pic3, pic4):
+    """
+    Gọi MiniMax H3-Context-IR API (POST https://api.minimax.io/v2/h3_context_ir)
+    để làm giàu prompt chuẩn cấu trúc H3 mà KHÔNG tốn phí tạo video trên cloud.
+    """
+    if not raw_prompt or not raw_prompt.strip():
+        return raw_prompt, "⚠️ Vui lòng nhập ý tưởng / prompt nháp trước khi gọi H3-Context-IR!"
+
+    key = (api_key or "").strip() or os.environ.get("MINIMAX_API_KEY", "").strip()
+    if not key:
+        try:
+            from google.colab import userdata
+            key = (userdata.get("MINIMAX_API_KEY") or "").strip()
+        except Exception:
+            pass
+    if not key:
+        return raw_prompt, "⚠️ Thiếu MINIMAX_API_KEY! Nhập key vào ô API Key hoặc đặt biến môi trường MINIMAX_API_KEY."
+
+    is_i2v = (op_mode != "MSR (Tham chiếu đa bối cảnh)")
+    content = [{"type": "text", "text": raw_prompt.strip()}]
+    for idx, p in enumerate([pic1, pic2, pic3, pic4]):
+        if p and os.path.exists(p):
+            role = "first_frame" if (is_i2v and idx == 0) else ("last_frame" if (is_i2v and idx == 1) else "reference_image")
+            content.append({
+                "type": "image_url",
+                "image_url": {"url": _encode_image_data_uri(p)},
+                "role": role,
+            })
+
+    ratio = "9:16" if "9:16" in (aspect_ratio or "") else ("1:1" if "1:1" in (aspect_ratio or "") else "16:9")
+    payload = {
+        "model": "MiniMax-H3",
+        "content": content,
+        "duration": int(duration_s or 8),
+        "ratio": ratio,
+    }
+    headers = {
+        "Authorization": f"Bearer {key}",
+        "Content-Type": "application/json",
+    }
+
+    try:
+        req = urllib.request.Request(
+            "https://api.minimax.io/v2/h3_context_ir",
+            data=json.dumps(payload).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            created = json.loads(resp.read().decode("utf-8"))
+    except Exception as e:
+        return raw_prompt, f"❌ Lỗi gọi POST /v2/h3_context_ir: {e}"
+
+    task_id = created.get("task_id") or (created.get("data") or {}).get("task_id")
+    if not task_id:
+        direct_prompt = (created.get("content") or {}).get("prompt")
+        if direct_prompt:
+            return direct_prompt, "✅ Đã làm giàu prompt qua MiniMax H3-Context-IR!"
+        return raw_prompt, f"⚠️ API không trả về task_id: {str(created)[:300]}"
+
+    # Poll GET /v2/query/video_generation/{task_id}
+    poll_url = f"https://api.minimax.io/v2/query/video_generation/{task_id}"
+    for _ in range(45):
+        time.sleep(2)
+        try:
+            qreq = urllib.request.Request(poll_url, headers=headers, method="GET")
+            with urllib.request.urlopen(qreq, timeout=20) as qresp:
+                qdata = json.loads(qresp.read().decode("utf-8"))
+        except Exception:
+            continue
+
+        task_obj = qdata.get("task") or qdata.get("data") or qdata
+        status = str(task_obj.get("status", "")).lower()
+        if status in ("completed", "succeeded", "success"):
+            enriched = (
+                (task_obj.get("content") or {}).get("prompt")
+                or task_obj.get("prompt")
+                or (qdata.get("content") or {}).get("prompt")
+            )
+            if enriched:
+                return enriched, f"✅ Hoàn tất H3-Context-IR (task_id: {task_id})! Sẵn sàng render local trên ComfyUI."
+            return raw_prompt, f"⚠️ Task hoàn tất nhưng không thấy content.prompt: {str(qdata)[:300]}"
+        if status in ("failed", "error", "cancelled"):
+            return raw_prompt, f"❌ H3-Context-IR thất bại ({status}): {str(task_obj)[:300]}"
+
+    return raw_prompt, f"⏰ Quá thời gian chờ kết quả H3-Context-IR (task_id: {task_id})."
 
 def split_prompts(text):
-    if not text: return []
-    parts = re.split(r'\n\s*\n', text.strip())
+    """
+    Tách danh sách phân cảnh thông minh:
+    - Nếu prompt tuân theo chuẩn cấu trúc 6 phần MiniMax H3 (subject_definitions / retention_analysis /
+      shot_descriptions / overall_soundscape / non_diegetic_music), KHÔNG cắt nhầm giữa các phần.
+      Chỉ tách khi có dấu phân cách rõ ('---' / '===') hoặc một block 'subject_definitions:' mới.
+    - Nếu prompt dạng văn xuôi thông thường, tách mỗi đoạn cách nhau 1 dòng trống (\n\n).
+    """
+    if not text or not text.strip():
+        return []
+    cleaned = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+    structured_markers = (
+        "subject_definitions:", "retention_analysis:", "shot_descriptions:",
+        "overall_soundscape:", "non_diegetic_music:",
+    )
+    if any(m in cleaned.lower() for m in structured_markers):
+        # Tách theo dòng kẻ '---' / '===' trước, sau đó tách nếu có nhiều block subject_definitions:
+        chunks = re.split(r'\n\s*[-=]{3,}\s*\n', cleaned)
+        result = []
+        for ch in chunks:
+            sub = re.split(r'(?i)(?=\nsubject_definitions\s*:)', ch.strip())
+            for s in sub:
+                if s.strip():
+                    result.append(s.strip())
+        return result
+    parts = re.split(r'\n\s*\n', cleaned)
     return [p.strip() for p in parts if p.strip()]
 
 def count_scenes(text):
@@ -157,43 +322,53 @@ def concat_videos(video_paths, output_name):
     return output_path
 
 # ==========================================================================
-# ⭐ VIDEO POST-PROCESSING — Nâng cao chất lượng sau decode
+# ⭐ VIDEO POST-PROCESSING — Nâng cao chất lượng sau decode (chạy đúng 1 pass)
 # ==========================================================================
 def post_process_video_ffmpeg(input_path, output_path, sharpen=True, denoise_light=True):
     """
     Post-process video bằng ffmpeg:
     - Sharpen nhẹ (unsharp) để bù mềm từ VAE decode
-    - Denoise nhẹ (hqdn3d) để giảm noise mà VAE có thể tạo ra
-    - Encode lại với CRF thấp (chất lượng cao)
+    - Denoise nhẹ (hqdn3d) để giảm noise nhẹ
+    - Giữ nguyên luồng audio stereo gốc bằng -c:a copy (fallback aac nếu cần)
     """
     filters = []
     if denoise_light:
         filters.append("hqdn3d=1.5:1.5:3:3")
     if sharpen:
-        filters.append("unsharp=5:5:0.5:5:5:0.0")  # nhẹ, không quá sắc
+        filters.append("unsharp=5:5:0.5:5:5:0.0")
 
     vf = ",".join(filters) if filters else None
     cmd = ["ffmpeg", "-y", "-i", input_path]
     if vf:
         cmd.extend(["-vf", vf])
-    # CRF 18 = chất lượng cao, gần lossless
-    cmd.extend(["-c:v", "libx264", "-crf", "18", "-preset", "medium", "-c:a", "aac", "-b:a", "192k", output_path])
+    cmd.extend(["-c:v", "libx264", "-crf", "18", "-preset", "medium", "-c:a", "copy", output_path])
     result = subprocess.run(cmd, capture_output=True, timeout=300)
+    if result.returncode != 0:
+        cmd_fb = ["ffmpeg", "-y", "-i", input_path]
+        if vf:
+            cmd_fb.extend(["-vf", vf])
+        cmd_fb.extend(["-c:v", "libx264", "-crf", "18", "-preset", "medium", "-c:a", "aac", "-b:a", "192k", output_path])
+        result = subprocess.run(cmd_fb, capture_output=True, timeout=300)
     return output_path if result.returncode == 0 else input_path
 
 # ==========================================================================
-# BUILD WORKFLOW — UPGRADED
+# BUILD WORKFLOW — UPGRADED (17k+5 FRAME GRID + w6a8/int8_convrot)
 # ==========================================================================
 def build_minimax_workflow(*, prompt, width, height, duration_s, fps, seed, scheduler,
-                           steps_full=20, steps_turbo=4, use_turbo_lora, op_mode,
-                           ref_image_size, pic1, pic2, pic3, pic4,
+                           steps_full=20, steps_turbo=8, use_turbo_lora=False, op_mode="MSR (Tham chiếu đa bối cảnh)",
+                           ref_image_size="match", pic1=None, pic2=None, pic3=None, pic4=None,
+                           checkpoint_precision="int8_convrot",
                            vae_mode="int8", use_tiled_decode=False,
                            tile_size=512, tile_overlap=128,
                            temporal_size=48, temporal_overlap=40,
                            turbo_variant="8-step v1.0 ⭐",
                            text_encoder_mode="int8"):
     is_i2v = (op_mode != "MSR (Tham chiếu đa bối cảnh)")
-    unet_name = "minimax_h3_fl2va_pruned_int8_convrot.safetensors" if is_i2v else "minimax_h3_ref2va_pruned_int8_convrot.safetensors"
+    use_w6a8 = "w6a8" in str(checkpoint_precision).lower()
+    if is_i2v:
+        unet_name = "minimax_h3_fl2va_pruned_w6a8.safetensors" if use_w6a8 else "minimax_h3_fl2va_pruned_int8_convrot.safetensors"
+    else:
+        unet_name = "minimax_h3_ref2va_pruned_w6a8.safetensors" if use_w6a8 else "minimax_h3_ref2va_pruned_int8_convrot.safetensors"
 
     # ⭐ Chọn Turbo LoRA theo variant
     if "8-step" in turbo_variant:
@@ -206,10 +381,9 @@ def build_minimax_workflow(*, prompt, width, height, duration_s, fps, seed, sche
         if is_i2v:
             lora_name = "minimax_h3_fl2v_turbo_4step_v1.2_768p_comfyui_bf16.safetensors"
         else:
-            # v1.2 chỉ có cho fl2v, fallback sang 4-step v0.1 cho ref2v
             lora_name = "minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors"
         steps_turbo = 4
-    else:  # 4-step v1.0 (gốc)
+    else:  # 4-step v1.0 / v0.1
         if is_i2v:
             lora_name = "minimax_h3_fl2v_turbo_4step_v1.0_768p_comfyui_bf16.safetensors"
         else:
@@ -218,20 +392,17 @@ def build_minimax_workflow(*, prompt, width, height, duration_s, fps, seed, sche
 
     length = duration_to_length(duration_s, fps)
 
-    # ⭐ Chọn Video VAE theo chế độ
     if vae_mode == "int8":
         video_vae_name = "minimax_h3_video_vae_int8_convrot.safetensors"
     else:
         video_vae_name = "minimax_h3_video_vae_fp16.safetensors"
 
-    # ⭐ Chọn Text Encoder theo precision
     TEXT_ENCODER_MAP = {
         "int8": "qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
         "fp4":  "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
     }
     clip_name = TEXT_ENCODER_MAP.get(text_encoder_mode, TEXT_ENCODER_MAP["int8"])
 
-    # ⭐ Chọn model source: nếu dùng turbo thì qua LoRA, nếu không thì UNET trực tiếp
     actual_steps = steps_turbo if use_turbo_lora else steps_full
 
     wf = {
@@ -243,7 +414,6 @@ def build_minimax_workflow(*, prompt, width, height, duration_s, fps, seed, sche
         "sampler_sel": {"class_type": "KSamplerSelect", "inputs": {"sampler_name": "res_multistep"}},
     }
 
-    # ⭐ Model source: UNET trực tiếp hoặc qua LoRA
     if use_turbo_lora:
         wf["turbo_lora"] = {"class_type": "LoraLoaderModelOnly", "inputs": {"model": ["unet", 0], "lora_name": lora_name, "strength_model": 1.0}}
         model_ref = ["turbo_lora", 0]
@@ -253,7 +423,6 @@ def build_minimax_workflow(*, prompt, width, height, duration_s, fps, seed, sche
     wf["scheduler_node"] = {"class_type": "BasicScheduler", "inputs": {"model": model_ref, "scheduler": scheduler, "steps": actual_steps, "denoise": 1.0}}
     wf["sampler"] = {"class_type": "SamplerCustomAdvanced", "inputs": {"noise": ["noise", 0], "guider": ["guider", 0], "sampler": ["sampler_sel", 0], "sigmas": ["scheduler_node", 0], "latent_image": ["core_node", 1]}}
 
-    # ⭐ VAE Decode: Tiled hoặc Standard
     if use_tiled_decode:
         wf["vae_dec"] = {
             "class_type": "VAEDecodeTiled",
@@ -329,22 +498,34 @@ def generate_minimax_gradio(
     op_mode, pic1_path, pic2_path, pic3_path, pic4_path, prompt_main,
     aspect_ratio, duration_s, fps, seed_val, num_segments, fixed_seed,
     scheduler, use_turbo_lora, ref_image_size, low_vram,
-    # ⭐ New quality settings
-    vae_mode, use_tiled_decode, post_process, fast_mode, steps_full_val, turbo_variant, text_encoder_mode
+    checkpoint_precision, vae_mode, use_tiled_decode, post_process, fast_mode, steps_full_val, turbo_variant, text_encoder_mode
 ):
     prompts = split_prompts(prompt_main)
     if not prompts: yield None, None, "⚠️ Lỗi: Không có prompt!"; return
+
+    is_i2v = (op_mode != "MSR (Tham chiếu đa bối cảnh)")
+    use_w6a8 = "w6a8" in str(checkpoint_precision).lower()
+    unet_needed = (
+        ("minimax_h3_fl2va_pruned_w6a8.safetensors" if use_w6a8 else "minimax_h3_fl2va_pruned_int8_convrot.safetensors")
+        if is_i2v else
+        ("minimax_h3_ref2va_pruned_w6a8.safetensors" if use_w6a8 else "minimax_h3_ref2va_pruned_int8_convrot.safetensors")
+    )
+    yield None, None, f"⬇️ Kiểm tra checkpoint {unet_needed}..."
+    ensure_minimax_checkpoint(unet_needed)
+
     ensure_server(low_vram, fast_mode)
     os.makedirs(INPUT_DIR, exist_ok=True)
 
-    def _copy(p):
+    def _copy(p, idx):
         if not p: return None
-        n = f"img_{int(time.time()*1000)}.png"
+        ext = os.path.splitext(p)[1].lower() or ".png"
+        n = f"img_{idx}_{int(time.time()*1000)}{ext}"
         shutil.copy(p, os.path.join(INPUT_DIR, n))
         return n
 
-    c_p1, c_p2, c_p3, c_p4 = _copy(pic1_path), _copy(pic2_path), _copy(pic3_path), _copy(pic4_path)
+    c_p1, c_p2, c_p3, c_p4 = _copy(pic1_path, 1), _copy(pic2_path, 2), _copy(pic3_path, 3), _copy(pic4_path, 4)
     w, h = parse_resolution(aspect_ratio)
+    frame_len = duration_to_length(duration_s, fps)
 
     if len(prompts) == 1:
         num_segments = max(1, int(num_segments))
@@ -355,19 +536,24 @@ def generate_minimax_gradio(
     total = len(scene_prompts)
     total_s = total * float(duration_s)
 
-    # Xác định steps thực tế
     actual_steps_full = int(steps_full_val) if steps_full_val else 20
     actual_steps_turbo = 8 if "8-step" in turbo_variant else 4
     mode = f"Turbo {turbo_variant}" if use_turbo_lora else f"Full {actual_steps_full}-step"
     base_seed = get_seed(seed_val)
     vae_label = "int8_convrot ⚡" if vae_mode == "int8" else "fp16"
+    ckpt_label = "pruned_w6a8 (16GB)" if use_w6a8 else "pruned_int8_convrot (21GB)"
+
+    warn_turbo = ""
+    if use_turbo_lora and not is_i2v:
+        warn_turbo = "\n⚠️ Lưu ý R2V: Turbo 4/8-step có thể làm yếu khóa nhân vật & thoại (<12 bước). Nên TẮT Turbo (20–25 bước) cho bản Final."
 
     yield None, None, (
-        f"✅ Server sẵn sàng. Render {total} cảnh (~{total_s:.0f}s)...\n"
-        f"🚀 {op_mode} · {mode} · VAE: {vae_label} · CLIP: {text_encoder_mode} · Seed: {base_seed}"
+        f"✅ Server sẵn sàng. Render {total} cảnh (~{total_s:.0f}s · {w}x{h} · {frame_len} frames [17k+5])...\n"
+        f"🚀 {op_mode} · {mode} · Ckpt: {ckpt_label} · VAE: {vae_label} · CLIP: {text_encoder_mode} · Seed: {base_seed}"
         + (" · 🔲 Tiled Decode" if use_tiled_decode else "")
-        + (" · 🎨 Post-Process" if post_process else "")
+        + (" · 🎨 Post-Process (1-pass)" if post_process else "")
         + (" · ⚡ Fast Mode" if fast_mode else "")
+        + warn_turbo
     )
 
     generated = []
@@ -388,6 +574,7 @@ def generate_minimax_gradio(
             use_turbo_lora=use_turbo_lora,
             op_mode=op_mode, ref_image_size=ref_image_size,
             pic1=cur_p1, pic2=cur_p2, pic3=c_p3, pic4=c_p4,
+            checkpoint_precision=checkpoint_precision,
             vae_mode=vae_mode, use_tiled_decode=use_tiled_decode,
             turbo_variant=turbo_variant,
             text_encoder_mode=text_encoder_mode,
@@ -405,9 +592,9 @@ def generate_minimax_gradio(
         if not mp4s: yield generated, None, f"⚠️ Lỗi: Không tìm thấy file mp4 cho {label}!"; return
         latest = max(mp4s, key=os.path.getmtime)
 
-        # ⭐ Post-processing: sharpen + denoise nhẹ
+        # Post-process đúng 1 lần trên từng clip (concat dùng -c copy nên KHÔNG post-process lặp lần 2!)
         if post_process:
-            yield generated, None, f"🎨 Post-processing {label}..."
+            yield generated, None, f"🎨 Post-processing {label} (1-pass sharpen + denoise)..."
             pp_path = latest.replace(".mp4", "_pp.mp4")
             latest = post_process_video_ffmpeg(latest, pp_path)
 
@@ -415,25 +602,31 @@ def generate_minimax_gradio(
         yield generated, None, f"🔔 [DING] ✅ Xong {label}!"
 
     final = concat_videos(generated, f"final_{int(time.time())}") if len(generated) > 1 else generated[0]
-
-    # ⭐ Post-process final video nếu bật và có nhiều cảnh
-    if post_process and len(generated) > 1:
-        yield generated, None, "🎨 Post-processing video cuối cùng..."
-        final_pp = final.replace(".mp4", "_pp.mp4")
-        final = post_process_video_ffmpeg(final, final_pp)
-
-    yield generated, final, f"🔔 [DING] 🎉 Hoàn tất! ({total_s:.0f}s, {total} cảnh)"
+    yield generated, final, f"🔔 [DING] 🎉 Hoàn tất! ({total_s:.0f}s, {total} cảnh · Powered by MiniMax H3)"
 
 # ==========================================================================
-# GRADIO UI — UPGRADED
+# GRADIO UI — UPGRADED (PRESETS + w6a8 + R2V 6-SECTION + CONTEXT-IR API)
 # ==========================================================================
 ratio_choices = [
-    "16:9 (864x480) ⭐ Khuyên dùng (nhanh, nhẹ VRAM)",
-    "9:16 (480x864) ⭐ TikTok/Reels",
-    "16:9 (1344x768) HD ⭐ Chất lượng cao nhất",
-    "9:16 (768x1344) HD dọc — Chậm",
-    "1:1  (1056x1056) Vuông",
+    "16:9 (864x480) · Draft 0.4MP ⭐ (nhanh, nhẹ VRAM)",
+    "9:16 (480x864) · Draft 0.4MP dọc (TikTok/Reels)",
+    "16:9 (1344x768) · Final 0.98MP ⭐ (mức trần chi tiết bản mở)",
+    "9:16 (768x1344) · Final 0.98MP dọc (không cần vượt mức này)",
+    "1:1  (1056x1056) · Vuông ~1.1MP",
 ]
+
+preset_choices = [
+    "⚡ Nháp nhanh (Draft 0.4MP · 864×480 · Turbo 8-step)",
+    "🎬 Final R2V / Speech (0.98MP · 1344×768 · Tắt Turbo · 20 bước) ⭐",
+    "💎 Final R2V Khóa Chặt (0.98MP · 1344×768 · Tắt Turbo · 25 bước · ref=max)",
+]
+
+def apply_preset(preset_label):
+    if "Nháp nhanh" in preset_label:
+        return ratio_choices[0], True, 20, "8-step v1.0 ⭐ (chất lượng tốt nhất)", "match"
+    if "Khóa Chặt" in preset_label:
+        return ratio_choices[2], False, 25, "8-step v1.0 ⭐ (chất lượng tốt nhất)", "max"
+    return ratio_choices[2], False, 20, "8-step v1.0 ⭐ (chất lượng tốt nhất)", "match"
 
 custom_css = """
 .gradio-container { max-width: 1560px; margin: 0 auto; }
@@ -444,6 +637,8 @@ custom_css = """
             padding:10px 14px; border-radius:8px; font-size:.87rem; margin-bottom:8px; }
 .quality-box { background:rgba(76,175,80,.08); border-left:3px solid #4caf50;
             padding:10px 14px; border-radius:8px; font-size:.87rem; margin-bottom:8px; }
+.warn-box { background:rgba(255,152,0,.10); border-left:3px solid #ff9800;
+            padding:10px 14px; border-radius:8px; font-size:.84rem; margin-top:8px; }
 .scene-counter { display:inline-block; background:rgba(26,115,232,.12); padding:6px 14px;
                  border-radius:999px; font-weight:600 !important; font-size:.85rem !important; }
 .scene-counter p { margin:0 !important; color:#1a73e8 !important; }
@@ -473,13 +668,13 @@ function(){
 }
 """
 
-with gr.Blocks(title="MiniMax H3 Studio — Upgraded", fill_width=True) as demo:
+with gr.Blocks(title="MiniMax H3 Studio — R2V & I2V Native", fill_width=True) as demo:
     with gr.Column(elem_id="mm-header"):
         with gr.Row():
             with gr.Column(scale=4):
                 gr.Markdown(
-                    "### 🎬 MiniMax H3 — MSR & I2V Auto-Chaining (UPGRADED)\n"
-                    "Video VAE int8 + Tiled Decode + Post-Processing + Fast Mode"
+                    "### 🎬 MiniMax H3 Studio — R2V (`ref2va`) & I2V (`fl2va`) Native ComfyUI\n"
+                    "Chuẩn lưới frame **17k+5** · Checkpoint `pruned_int8_convrot` (21GB) / `pruned_w6a8` (16GB) · VAE `int8_convrot` (~2×) · Default Attention (không dùng SageAttention với int8)"
                 )
             with gr.Column(scale=1, min_width=160):
                 restart_btn = gr.Button("🔄 Restart Server", size="sm")
@@ -492,10 +687,15 @@ with gr.Blocks(title="MiniMax H3 Studio — Upgraded", fill_width=True) as demo:
     with gr.Row():
         with gr.Column(scale=5):
             with gr.Group():
-                op_mode = gr.Radio(["MSR (Tham chiếu đa bối cảnh)", "I2V (Nội suy ảnh A -> B)", "Auto-Chain (Nối tiếp dây chuyền)"], label="🎯 Chế độ hoạt động", value="Auto-Chain (Nối tiếp dây chuyền)")
+                op_mode = gr.Radio(
+                    ["MSR (Tham chiếu đa bối cảnh)", "I2V (Nội suy ảnh A -> B)", "Auto-Chain (Nối tiếp dây chuyền)"],
+                    label="🎯 Chế độ hoạt động",
+                    value="MSR (Tham chiếu đa bối cảnh)"
+                )
                 gr.Markdown(
                     "<div class='info-box'>"
-                    "<b>MSR:</b> Dùng <code>&lt;Picture 1&gt;</code> trong prompt. <b>I2V:</b> Pic 1 -> Pic 2. <b>Auto-Chain:</b> Trích xuất khung hình nối tiếp."
+                    "<b>MSR / R2V (<code>ref2va</code>):</b> Khóa nhân vật bằng <code>&lt;Picture 1..4&gt;</code> + cấu trúc 6 phần & thẻ thoại <code>&lt;d&gt;...&lt;/d&gt;</code>. "
+                    "<b>I2V:</b> Pic 1 → Pic 2. <b>Auto-Chain:</b> Nối frame cuối sang cảnh sau."
                     "</div>"
                 )
                 with gr.Row():
@@ -506,61 +706,76 @@ with gr.Blocks(title="MiniMax H3 Studio — Upgraded", fill_width=True) as demo:
                     mm_pic4 = gr.Image(label="🎭 Pic 4 (MSR)", type="filepath")
 
             with gr.Group():
-                gr.Markdown("### 📝 Prompt")
-                scene_display = gr.Markdown("🔹 **Số phân cảnh:** 0", elem_classes="scene-counter")
+                gr.Markdown("### 📝 Prompt (Chuẩn H3 R2V — dùng `<d>...</d>` cho thoại, `[0s-Xs]` cho mốc thời gian)")
+                with gr.Row():
+                    scene_display = gr.Markdown("🔹 **Số phân cảnh:** 0", elem_classes="scene-counter")
+                    insert_tpl_btn = gr.Button("📋 Chèn khung R2V chuẩn (6 phần + <d>)", size="sm")
                 mm_prompt = gr.Textbox(
-                    label="Prompt (mỗi cảnh cách 1 dòng trống)", lines=8,
+                    label="Prompt (văn xuôi cách 1 dòng trống / cảnh; khung 6 phần ngăn cách bằng dòng '---')", lines=9,
                     placeholder=(
-                        "<Picture 1> stands on a rooftop at night, cape billowing in wind. "
-                        "He says 'Get ready!' with dramatic echo. City neon below.\n\n"
-                        "Wide shot — <Picture 1> and <Picture 2> leap off the edge, "
-                        "massive explosion behind them, cinematic BOOM sound."
+                        "Bấm '📋 Chèn khung R2V chuẩn' để dùng cấu trúc 6 phần chính thức (subject_definitions, summary, retention_analysis, shot_descriptions [0s-4s] với <d>thoại</d>, overall_soundscape, non_diegetic_music)\n"
+                        "hoặc nhập prompt nháp rồi dùng mục 'H3-Context-IR API' bên dưới để làm giàu tự động."
                     ))
 
-            # ⭐ PHẦN MỚI: Cài đặt Chất lượng Video VAE
-            with gr.Accordion("🎨 Cài đặt Chất lượng Video (MỚI)", open=True):
+            with gr.Accordion("✨ MiniMax H3-Context-IR API (Tùy chọn: Làm giàu Prompt không tốn phí render video cloud)", open=False):
                 gr.Markdown(
-                    "<div class='quality-box'>"
-                    "⭐ <b>Các tùy chọn mới giúp cải thiện chất lượng video đầu ra:</b><br>"
-                    "• <b>Video VAE int8:</b> Nhanh 1.4-2.7x, chất lượng tương đương fp16<br>"
-                    "• <b>Tiled Decode:</b> Giảm VRAM, cho phép render độ phân giải cao hơn<br>"
-                    "• <b>Post-Processing:</b> Sharpen + Denoise nhẹ sau render<br>"
-                    "• <b>Fast Mode:</b> Bật --fast flag, tăng tốc VAE encoder ~2.2x"
-                    "</div>"
+                    "Gọi trực tiếp `POST https://api.minimax.io/v2/h3_context_ir` gửi kèm prompt nháp + ảnh `Pic 1..4` "
+                    "để nhận prompt chuẩn Context-IR rồi render local trên ComfyUI."
                 )
                 with gr.Row():
+                    ctx_api_key = gr.Textbox(label="MINIMAX_API_KEY (hoặc lấy từ env/Secrets)", type="password", placeholder="Để trống nếu đã set biến MINIMAX_API_KEY")
+                    ctx_enrich_btn = gr.Button("✨ Làm giàu Prompt (Context-IR)", variant="secondary")
+
+            with gr.Accordion("🎨 Preset & Cài đặt Chất lượng MiniMax H3", open=True):
+                preset_mm = gr.Radio(
+                    label="🎯 Preset nhanh (Độ phân giải + Steps + Turbo)",
+                    choices=preset_choices,
+                    value=preset_choices[1],
+                    info="Nháp: 0.4MP (864×480) · Final: 0.98MP (1344×768). R2V & thoại cần >= 12 bước (tắt Turbo, 20–25 bước)."
+                )
+                with gr.Row():
+                    ckpt_precision_mm = gr.Radio(
+                        label="📦 Diffusion Checkpoint",
+                        choices=[
+                            "pruned_int8_convrot (21GB - Mặc định)",
+                            "pruned_w6a8 (16GB - ComfyUI 0.38.0+)",
+                        ],
+                        value="pruned_int8_convrot (21GB - Mặc định)",
+                        info="w6a8 nhẹ nhất cho GPU 16GB (yêu cầu ComfyUI >= 0.38.0)."
+                    )
                     vae_mode = gr.Radio(
                         label="🧠 Video VAE Precision",
                         choices=["int8", "fp16"],
                         value="int8",
-                        info="int8_convrot: ⚡ Nhanh 1.4-2.7x, chất lượng không khác biệt so với fp16"
+                        info="int8_convrot: ⚡ Giải mã nhanh ~2× (ComfyUI >= 0.36.0)"
+                    )
+                with gr.Row():
+                    text_enc_mm = gr.Radio(
+                        label="📝 Text Encoder (Qwen3-VL 32B)",
+                        choices=["int8", "fp4"],
+                        value="fp4",
+                        info="fp4 AWQ (16GB, cho T4/L4/24GB) · int8 (27GB, cho >=40GB)"
                     )
                     fast_mode_cb = gr.Checkbox(
                         label="⚡ Fast Mode (--fast)",
                         value=True,
-                        info="Bật fp16_accumulation cho convolutions, tăng tốc ~20-25%"
+                        info="Dùng attention mặc định (KHÔNG bật SageAttention với int8_convrot)"
                     )
                 with gr.Row():
                     tiled_cb = gr.Checkbox(
                         label="🔲 Tiled VAE Decode",
                         value=False,
-                        info="Giảm VRAM khi decode. BẬT nếu bị OOM ở HD (1344x768)"
+                        info="BẬT nếu bị OOM khi decode 0.98MP (1344x768)"
                     )
                     post_process_cb = gr.Checkbox(
-                        label="🎨 Post-Processing (Sharpen + Denoise)",
-                        value=True,
-                        info="Tăng sắc nét + giảm noise nhẹ bằng ffmpeg (unsharp + hqdn3d)"
+                        label="🎨 Post-Processing (1-pass Sharpen + Denoise)",
+                        value=False,
+                        info="Sharpen/denoise nhẹ 1 lần bằng ffmpeg, giữ audio -c:a copy"
                     )
-                text_enc_mm = gr.Radio(
-                    label="📝 Text Encoder (Qwen3-VL 32B)",
-                    choices=["int8", "fp4"],
-                    value="int8",
-                    info="int8 (27GB, ⭐ khuyên dùng, cần ≥40GB) · fp4 (16GB, cho T4/L4)"
-                )
 
-            with gr.Accordion("⚙️ Cài đặt nâng cao", open=False):
-                gr.Markdown("**📐 Độ phân giải & Thời lượng**")
-                ratio_mm = gr.Radio(label="Tỉ lệ", choices=ratio_choices, value=ratio_choices[0])
+            with gr.Accordion("⚙️ Cài đặt nâng cao (Resolution, Steps, Turbo, Seed)", open=False):
+                gr.Markdown("**📐 Độ phân giải & Thời lượng (Lưới frame 17k+5)**")
+                ratio_mm = gr.Radio(label="Tỉ lệ (Bản mở nhắm ~1MP; vượt 768×1344 chỉ chậm hơn)", choices=ratio_choices, value=ratio_choices[2])
                 with gr.Row():
                     dur_mm = gr.Slider(label="⏱️ Giây/cảnh", minimum=2, maximum=15, step=1, value=5)
                     fps_mm = gr.Number(label="🎞️ FPS", value=24, precision=0, interactive=False)
@@ -569,31 +784,30 @@ with gr.Blocks(title="MiniMax H3 Studio — Upgraded", fill_width=True) as demo:
                     seg_mm = gr.Slider(label="🔢 Segments (1 prompt)", minimum=1, maximum=10, step=1, value=1)
                 fixed_mm = gr.Checkbox(label="🔗 Cùng Seed mọi cảnh", value=False)
 
-                gr.Markdown("**🧬 Sampler & LoRA**")
+                gr.Markdown("**🧬 Sampler & LoRA (Lưu ý: R2V 4-step yếu ref; thoại cần >=12 bước)**")
                 with gr.Row():
                     sched_mm = gr.Radio(label="Scheduler", choices=["beta", "normal", "simple"], value="beta")
                     turbo_mm = gr.Checkbox(
-                        label="⚡ Turbo LoRA (tăng tốc)", value=True,
-                        info="BẬT: nhanh x5 (4 hoặc 8 steps). TẮT: Full 20+ steps.")
+                        label="⚡ Turbo LoRA (Chỉ nên bật khi Nháp)", value=False,
+                        info="TẮT (20–25 bước): khóa nhân vật & thoại chuẩn nhất. BẬT: nháp nhanh 4/8 bước.")
                 turbo_variant_mm = gr.Radio(
                     label="🚀 Turbo Variant (lightx2v)",
                     choices=[
-                        "4-step v1.0 (gốc, nhanh nhất)",
-                        "8-step v1.0 ⭐ (chất lượng tốt nhất)",
-                        "4-step v1.2 (audio cải thiện)",
+                        "4-step v1.0 (nhanh nhất — yếu ref/thoại)",
+                        "8-step v1.0 ⭐ (nháp cân bằng nhất)",
+                        "4-step v1.2 (I2V audio cải thiện)",
                     ],
-                    value="8-step v1.0 ⭐ (chất lượng tốt nhất)",
-                    info="8-step: motion mượt, ít artifact. v1.2: audio rõ hơn. 4-step gốc: nhanh nhất."
+                    value="8-step v1.0 ⭐ (nháp cân bằng nhất)",
                 )
                 with gr.Row():
                     steps_full_mm = gr.Slider(
                         label="🔢 Steps (Full mode, khi TẮT turbo)",
-                        minimum=10, maximum=50, step=1, value=20,
-                        info="20 = chuẩn. 30-40 = chi tiết hơn nhưng chậm hơn."
+                        minimum=12, maximum=40, step=1, value=20,
+                        info="Mặc định 20; dùng ~25 khi cần khóa nhân vật R2V thật chặt."
                     )
                     ref_mm = gr.Radio(
                         label="ref_image_size", choices=["match", "max"], value="match",
-                        info="match = nhanh · max = giữ chi tiết ảnh tốt hơn")
+                        info="match = nhanh · max = giữ chi tiết ảnh đến 2048px")
 
                 gr.Markdown("**⚙️ Server**")
                 vram_mm = gr.Checkbox(label="🧊 Low VRAM (--cache-none)", value=True)
@@ -607,8 +821,25 @@ with gr.Blocks(title="MiniMax H3 Studio — Upgraded", fill_width=True) as demo:
                     clr_mm = gr.Button("🗑️ Clear", scale=1)
                 status_mm = gr.Textbox(
                     label="ℹ️ Status", interactive=False, lines=5, elem_classes="status-box")
+                gr.Markdown(
+                    "<div class='warn-box'>"
+                    "📜 <b>MiniMax H3 License:</b> Miễn phí thương mại ngoài <b>Mỹ, EU, Anh, Hàn Quốc</b> (doanh thu &lt; 20 triệu USD/năm), "
+                    "quy tắc lãnh thổ áp dụng cả <b>nơi sử dụng output</b>, và bắt buộc ghi <b>\"Powered by MiniMax H3\"</b>."
+                    "</div>"
+                )
 
     mm_prompt.change(fn=count_scenes, inputs=[mm_prompt], outputs=[scene_display])
+    insert_tpl_btn.click(fn=lambda: R2V_PROMPT_TEMPLATE_6_SECTIONS, outputs=[mm_prompt])
+    preset_mm.change(
+        fn=apply_preset,
+        inputs=[preset_mm],
+        outputs=[ratio_mm, turbo_mm, steps_full_mm, turbo_variant_mm, ref_mm],
+    )
+    ctx_enrich_btn.click(
+        fn=enrich_prompt_via_context_ir,
+        inputs=[mm_prompt, ctx_api_key, op_mode, dur_mm, ratio_mm, mm_pic1, mm_pic2, mm_pic3, mm_pic4],
+        outputs=[mm_prompt, status_mm],
+    )
     btn_mm.click(
         fn=generate_minimax_gradio,
         inputs=[
@@ -616,7 +847,7 @@ with gr.Blocks(title="MiniMax H3 Studio — Upgraded", fill_width=True) as demo:
             mm_prompt,
             ratio_mm, dur_mm, fps_mm, seed_mm, seg_mm, fixed_mm,
             sched_mm, turbo_mm, ref_mm, vram_mm,
-            vae_mode, tiled_cb, post_process_cb, fast_mode_cb, steps_full_mm, turbo_variant_mm, text_enc_mm,
+            ckpt_precision_mm, vae_mode, tiled_cb, post_process_cb, fast_mode_cb, steps_full_mm, turbo_variant_mm, text_enc_mm,
         ],
         outputs=[gallery_mm, video_mm, status_mm],
     )
@@ -626,16 +857,17 @@ with gr.Blocks(title="MiniMax H3 Studio — Upgraded", fill_width=True) as demo:
     clr_mm.click(fn=on_clear, outputs=[gallery_mm, video_mm, status_mm, scene_display])
     log_btn.click(fn=read_server_log, outputs=[status_mm])
 
-print("🔄 Khởi động ComfyUI server (UPGRADED — Fast Mode)...")
-try:
-    ensure_server(low_vram=True, fast_mode=True)
-    print("🟢 ComfyUI server sẵn sàng!")
-except Exception as e:
-    print(f"⚠️ {e}")
+if __name__ == "__main__":
+    print("🔄 Khởi động ComfyUI server (MiniMax H3 Studio — Default Attention)...")
+    try:
+        ensure_server(low_vram=True, fast_mode=True)
+        print("🟢 ComfyUI server sẵn sàng!")
+    except Exception as e:
+        print(f"⚠️ {e}")
 
-demo.queue()
-demo.launch(
-    share=True, inline=False, debug=True,
-    theme=gr.themes.Soft(primary_hue="blue", secondary_hue="indigo", neutral_hue="slate"),
-    css=custom_css, js=notification_js,
-)
+    demo.queue()
+    demo.launch(
+        share=True, inline=False, debug=True,
+        theme=gr.themes.Soft(primary_hue="blue", secondary_hue="indigo", neutral_hue="slate"),
+        css=custom_css, js=notification_js,
+    )

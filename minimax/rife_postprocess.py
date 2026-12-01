@@ -156,6 +156,34 @@ def run_rife_interpolation(
     if not os.path.exists(output_path):
         raise FileNotFoundError(f"RIFE không tạo được file output: {output_path}")
 
+    # Bảo toàn nguyên vẹn âm thanh stereo gốc (-c:a copy) theo quy chuẩn .clinerules
+    # (Phòng trường hợp inference_video.py làm mất hoặc re-encode luồng audio)
+    try:
+        in_aud = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_type", "-of", "csv=p=0", input_video],
+            capture_output=True, text=True, timeout=10
+        )
+        out_aud = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_type", "-of", "csv=p=0", output_path],
+            capture_output=True, text=True, timeout=10
+        )
+        if "audio" in in_aud.stdout.lower() and "audio" not in out_aud.stdout.lower():
+            remux_tmp = output_path.replace(".mp4", "_remux.mp4")
+            mux_res = subprocess.run(
+                [
+                    "ffmpeg", "-y",
+                    "-i", output_path, "-i", input_video,
+                    "-map", "0:v:0", "-map", "1:a:0",
+                    "-c:v", "copy", "-c:a", "copy", "-shortest",
+                    remux_tmp,
+                ],
+                capture_output=True, timeout=120
+            )
+            if mux_res.returncode == 0 and os.path.exists(remux_tmp) and os.path.getsize(remux_tmp) > 1024:
+                shutil.move(remux_tmp, output_path)
+    except Exception:
+        pass
+
     return output_path
 
 
@@ -356,17 +384,18 @@ with gr.Blocks(title="RIFE Post-Processor") as demo:
 # ------------------------------------------------------------------
 # KHỞI ĐỘNG
 # ------------------------------------------------------------------
-print("\n" + "=" * 55)
-print("  🎞️  RIFE Post-Processor — Khởi động")
-print("=" * 55)
+if __name__ == "__main__":
+    print("\n" + "=" * 55)
+    print("  🎞️  RIFE Post-Processor — Khởi động")
+    print("=" * 55)
 
-if setup_rife():
-    print("🟢 RIFE sẵn sàng! Đang mở Gradio UI...\n")
-    demo.queue(max_size=2).launch(
-        share=True,       # ⭐ BẮT BUỘC cho Colab — tạo public URL
-        quiet=True,
-        css=CSS,           # ⭐ Gradio 6.0: css phải ở launch(), không phải Blocks()
-        server_port=7861,
-    )
-else:
-    print("❌ Setup RIFE thất bại. Kiểm tra output ở trên.")
+    if setup_rife():
+        print("🟢 RIFE sẵn sàng! Đang mở Gradio UI...\n")
+        demo.queue(max_size=2).launch(
+            share=True,       # ⭐ BẮT BUỘC cho Colab — tạo public URL
+            quiet=True,
+            css=CSS,           # ⭐ Gradio 6.0: css phải ở launch(), không phải Blocks()
+            server_port=7861,
+        )
+    else:
+        print("❌ Setup RIFE thất bại. Kiểm tra output ở trên.")
